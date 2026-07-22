@@ -1,0 +1,13 @@
+{
+    "name": "node-red-contrib-hanbreaker",
+    "version": "1.0.3",
+    "description": "Native driver for the iON smart relay",
+    "main": "hanbreaker.js",
+    "keywords": ["node-red", "hanbreaker", "smart relay", "ion intelligent electricity", "ion", "ionelectricity"],
+    "node-red": {
+        "nodes": {
+            "hanbreaker": "hanbreaker.js"
+        }
+    },
+    "author": "Goncalo Sampaio"
+}
