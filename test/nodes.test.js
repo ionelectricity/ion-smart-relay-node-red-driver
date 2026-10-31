@@ -209,6 +209,37 @@ test('publishes readings that the formatter turns into meter readings', { skip }
   }
 });
 
+test('publishes harmonics that the formatter turns into harmonics points', { skip }, async () => {
+  const relay = await startRelay();
+  const nodes = loadNodes();
+  try {
+    nodes.config(relay.port);
+    const node = nodes.relay({ fetchFft: true, fftInterval: 5 });
+    // The first harmonics message comes 1.5 seconds after the node starts.
+    const fft = await waitFor(() => outputs(node, 0).find((msg) => msg.topic === 'fft'), 'harmonics on the first output');
+    assert.deepEqual(fft.payload.channels.map((channel) => channel.channel), [1, 2, 3, 4]);
+    for (const channel of fft.payload.channels) {
+      assert.equal(channel.voltage.length, 51);
+      assert.equal(channel.current.length, 51);
+      assert.ok(channel.voltage[1] > 0.3 && channel.voltage[1] < 0.4, `channel ${channel.channel}: ${channel.voltage[1]}`);
+    }
+
+    const formatter = nodes.formatter();
+    await input(formatter, structuredClone(fft));
+    const points = outputs(formatter, 0)[0].payload;
+    assert.equal(points.length, 4 * 51); // one point per channel and harmonic, from 0 (DC) to 50
+    assert.ok(points.every((point) => point.measurement === 'harmonics'));
+    const fundamental = points.find((point) => point.tags.channel === 'channel_1' && point.tags.harmonic === '1');
+    assert.equal(fundamental.fields.vfft, fft.payload.channels[0].voltage[1]);
+    assert.deepEqual(Object.keys(fundamental.fields).sort(), ['ifft', 'vfft']);
+    assert.deepEqual(node.warnings, []);
+    assert.deepEqual(node.errors, []);
+  } finally {
+    await nodes.closeAll();
+    await relay.stop();
+  }
+});
+
 const MANUAL = 1; // a channel's mode in the simulator's state: 0 is timetable, 1 is manual
 
 test('switches a channel, and its events reach the formatter', { skip }, async () => {

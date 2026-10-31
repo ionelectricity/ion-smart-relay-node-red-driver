@@ -39,7 +39,7 @@ Its settings are the device settings, how often to read the relay (every 3 secon
 
 **Output 1** sends each new reading of the relay. `msg.topic` is `"telemetry"`, `msg.deviceId` is the relay's serial number, and `msg.payload` is the reading: its `time`, the totals, and `channels`, one entry per channel with `channel` (1 to 4), `relayOn`, `mode` (`"manual"` or `"timetable"`), `voltage`, `current`, `activePower`, `apparentPower`, `powerFactor`, `frequency`, `energyImported`, `energyExported`, `voltageThd` and `currentThd`. The units are V, A, W, VA, Hz and Wh, and harmonic distortion is a ratio: 0.03 is 3 %.
 
-With harmonics on, output 1 also sends messages with `msg.topic` `"fft"`, holding the relay's harmonics. This request doesn't use the passcode or HTTPS yet.
+With harmonics on, output 1 also sends messages with `msg.topic` `"fft"`. `msg.payload` holds `stale` and `channels`, one entry per channel with `channel` (1 to 4) and the spectra of its `voltage` and `current`: 51 values each, the DC component and then harmonics 1 to 50, so index 1 is the fundamental. They are magnitudes on the relay's own scale, from 0 to 1. Divide a harmonic by index 1 to get it as a share of the fundamental. The node warns once when it can't read them, and again only when the reason changes.
 
 **Output 2** sends each event the relay logs from the moment the node starts. `msg.topic` says what happened:
 
@@ -78,6 +78,7 @@ Version 2 reaches the relay through the @ionelectricity/lan package. Flows will 
 - The payloads on both outputs are the package's objects, with camelCase names, instead of the relay's own JSON. Function nodes that read payload fields need updating. Flows that only go through the formatter keep the same InfluxDB points, except for the next change.
 - `system_events` points hold readable `oldvalue` and `newvalue` instead of the relay's raw bytes in hex, and `state` is always 0.
 - The event messages' topics are now `relay_changed`, `power_quality_event` and `device_event`.
+- Harmonics messages hold the package's spectra, described above, instead of the relay's own answer, and they work over HTTPS, with the passcode and with client certificates. The formatter's `harmonics` points keep their names, tags and fields.
 - `setState` for a line that follows its timetable now fails, instead of being sent and ignored by the relay. Commands finish once the relay reports the change, and each error reaches the Catch nodes once instead of twice.
 - The device settings gained HTTPS, Passcode and TLS, and Port is optional. An existing flow keeps its port 80, so *Detect* first tries HTTPS on port 80 and then plain HTTP. Set HTTPS to *Plain HTTP only* to skip that.
 

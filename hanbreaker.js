@@ -1,4 +1,3 @@
-const http = require('http');
 const { RelayMode, RelayVariant, SmartRelay } = require('@ionelectricity/lan');
 
 module.exports = function(RED) {
@@ -14,7 +13,6 @@ module.exports = function(RED) {
         RED.nodes.createNode(this, n);
         const node = this;
         node.host = n.host;
-        node.port = n.port || 80;
 
         const options = {
             // Problems the package works around, such as a relay that stops answering for a while.
@@ -66,31 +64,6 @@ module.exports = function(RED) {
 
         if (!node.device || !node.device.relay) return node.status({ fill: "red", shape: "ring", text: "Missing Device Config" });
 
-        const executeHttp = (path, method = 'POST', body = null) => {
-            return new Promise((resolve, reject) => {
-                const bodyStr = body ? JSON.stringify(body) : '';
-                const options = {
-                    hostname: node.device.host, port: node.device.port, path: path, method: method,
-                    headers: { 'Content-Type': 'application/json' }, timeout: 8000
-                };
-                if (body) options.headers['Content-Length'] = Buffer.byteLength(bodyStr);
-
-                const req = http.request(options, (res) => {
-                    let rawData = '';
-                    res.on('data', (chunk) => { rawData += chunk; });
-                    res.on('end', () => {
-                        if (res.statusCode >= 200 && res.statusCode < 300) {
-                            try { resolve(JSON.parse(rawData)); } catch (e) { resolve(rawData); }
-                        } else { reject(new Error(`HTTP ${res.statusCode}: ${rawData}`)); }
-                    });
-                });
-                req.on('error', (e) => reject(e));
-                req.on('timeout', () => { req.destroy(); reject(new Error("Timeout")); });
-                if (body) req.write(bodyStr);
-                req.end();
-            });
-        };
-
         const relay = node.device.relay;
         let monitor = null;
         let restartTimer = null;
@@ -135,13 +108,20 @@ module.exports = function(RED) {
             }).catch((err) => node.error(`Can't read the relay: ${err.message}`));
         };
 
+        // Harmonics come through the package too, so they work over HTTPS, with the passcode and with
+        // client certificates. A failure is reported once, not at every read, until a read works again.
+        let lastFftError = null;
         const pollFft = async () => {
-            if (node.isPollingFft || !node.fetchFft) return;
+            if (node.isPollingFft || !node.fetchFft || closing) return;
             node.isPollingFft = true;
             try {
-                const fftData = await executeHttp('/api/readInfo', 'POST', { page: "pageFFTData" });
-                node.send([{ topic: "fft", deviceId: node.deviceId, payload: fftData }, null]); // Output 1
-            } catch (err) { }
+                const harmonics = await relay.readHarmonics();
+                lastFftError = null;
+                if (!closing) node.send([{ topic: "fft", deviceId: node.deviceId, payload: harmonics }, null]); // Output 1
+            } catch (err) {
+                if (err.message !== lastFftError) node.warn(`Can't read the harmonics: ${err.message}`);
+                lastFftError = err.message;
+            }
             node.isPollingFft = false;
         };
 
@@ -225,26 +205,20 @@ module.exports = function(RED) {
                     });
                 });
             }
-            // 2. Harmonics (FFT)
-            else if (msg.topic === "fft") {
-                for (let ch = 0; ch < 4; ch++) {
-                    let vArray = msg.payload[`fft_v${ch}`] || [];
-                    let iArray = msg.payload[`fft_i${ch}`] || [];
-
-                    for (let h = 0; h <= 50; h++) {
-                        let vVal = vArray[h] !== undefined ? vArray[h] : null;
-                        let iVal = iArray[h] !== undefined ? iArray[h] : null;
-
-                        if (vVal !== null || iVal !== null) {
-                            batch.push({
-                                measurement: "harmonics",
-                                tags: { channel: `channel_${ch + 1}`, device: deviceId, harmonic: h.toString() },
-                                fields: { vfft: Number(vVal || 0), ifft: Number(iVal || 0) },
-                                timestamp: timestamp
-                            });
-                        }
+            // 2. Harmonics: each channel's spectrum, one point per harmonic. Harmonic 0 is the DC component.
+            else if (msg.topic === "fft" && Array.isArray(msg.payload.channels)) {
+                msg.payload.channels.forEach((channel) => {
+                    const voltage = channel.voltage || [];
+                    const current = channel.current || [];
+                    for (let h = 0; h < Math.max(voltage.length, current.length); h++) {
+                        batch.push({
+                            measurement: "harmonics",
+                            tags: { channel: `channel_${channel.channel}`, device: deviceId, harmonic: h.toString() },
+                            fields: { vfft: Number(voltage[h] || 0), ifft: Number(current[h] || 0) },
+                            timestamp: timestamp
+                        });
                     }
-                }
+                });
             }
             // 3. Power-quality events: duration in ms, the voltage and its steady-state change in V
             else if (msg.topic === "power_quality_event") {
