@@ -4,8 +4,13 @@
         category: 'config',
         defaults: {
             name: { value: "" },
-            host: { value: "hb4-ce3a10.local", required: true },
-            port: { value: 80, required: true, validate: RED.validators.number() }
+            host: { value: "", required: true },
+            port: { value: "", validate: RED.validators.number(true) },
+            https: { value: "" },
+            tls: { type: "tls-config", required: false }
+        },
+        credentials: {
+            passcode: { type: "password" }
         },
         label: function() { return this.name || this.host || "HanBreaker Config"; }
     });
@@ -17,12 +22,28 @@
         <input type="text" id="node-config-input-name" placeholder="Device Name">
     </div>
     <div class="form-row">
-        <label for="node-config-input-host"><i class="fa fa-globe"></i> Host / mDNS</label>
-        <input type="text" id="node-config-input-host" placeholder="hb4-ce3a10.local">
+        <label for="node-config-input-host"><i class="fa fa-globe"></i> Address</label>
+        <input type="text" id="node-config-input-host" placeholder="192.168.1.50">
     </div>
     <div class="form-row">
         <label for="node-config-input-port"><i class="fa fa-server"></i> Port</label>
-        <input type="text" id="node-config-input-port" placeholder="80">
+        <input type="text" id="node-config-input-port" placeholder="443 for HTTPS, 80 for HTTP">
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-https"><i class="fa fa-lock"></i> HTTPS</label>
+        <select id="node-config-input-https">
+            <option value="">Detect: HTTPS, or plain HTTP if HTTPS doesn't answer</option>
+            <option value="true">HTTPS only</option>
+            <option value="false">Plain HTTP only</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-passcode"><i class="fa fa-key"></i> Passcode</label>
+        <input type="password" id="node-config-input-passcode" placeholder="8 digits, if the relay asks for one">
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-tls"><i class="fa fa-certificate"></i> TLS</label>
+        <input type="text" id="node-config-input-tls">
     </div>
 </script>
 

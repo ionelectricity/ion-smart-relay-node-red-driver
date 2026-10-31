@@ -209,8 +209,6 @@ test('publishes readings that the formatter turns into meter readings', { skip }
   }
 });
 
-// The relay needs 3 seconds between a mode change and a switch command.
-const MODE_CHANGE_GAP_MS = 3200;
 const MANUAL = 1; // a channel's mode in the simulator's state: 0 is timetable, 1 is manual
 
 test('switches a channel, and its events reach the formatter', { skip }, async () => {
@@ -224,12 +222,21 @@ test('switches a channel, and its events reach the formatter', { skip }, async (
     await waitFor(() => outputs(node, 0).filter((msg) => msg.topic === 'telemetry').length >= 2, 'two readings');
     await control(relay.port, { pq_event: { channel: 3, type: 'DIP', duration: 70, value: 175.5, dvss: 4 } });
 
-    // Channel 1 starts on and follows its timetable. Take manual control of it, then switch it off.
+    // Channel 1 starts on and follows its timetable, which ignores switch commands. So the node
+    // refuses to switch it, and sends nothing.
+    const before = (await relayState(relay.port)).commands.length;
+    await assert.rejects(input(node, { topic: 'setState', payload: { line: 0, state: false } }),
+      (error) => error.name === 'TimetableModeError');
+    const refused = await relayState(relay.port);
+    assert.equal(refused.commands.length, before);
+    assert.equal(refused.on[0], true);
+
+    // Take manual control of channel 1, then switch it off. The node waits the 3 seconds the relay
+    // needs after a mode change, and finishes once the relay reports the change.
     await input(node, { topic: 'setMode', payload: { line: 0, mode: 1 } });
     assert.equal((await relayState(relay.port)).modes[0], MANUAL);
-    await sleep(MODE_CHANGE_GAP_MS);
     await input(node, { topic: 'setState', payload: { line: 0, state: false } });
-    await waitFor(async () => !(await relayState(relay.port)).on[0], 'channel 1 to switch off');
+    assert.equal((await relayState(relay.port)).on[0], false);
 
     // Every message from the second output goes through the formatter.
     const formatter = nodes.formatter();

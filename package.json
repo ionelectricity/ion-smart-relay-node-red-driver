@@ -3,6 +3,9 @@
     "version": "1.0.3",
     "description": "Native driver for the iON smart relay",
     "main": "hanbreaker.js",
+    "dependencies": {
+        "@ionelectricity/lan": "^0.1.0"
+    },
     "keywords": ["node-red", "hanbreaker", "smart relay", "ion intelligent electricity", "ion", "ionelectricity"],
     "node-red": {
         "nodes": {

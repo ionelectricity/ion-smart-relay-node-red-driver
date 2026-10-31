@@ -1,4 +1,5 @@
 const http = require('http');
+const { RelayMode, RelayVariant, SmartRelay } = require('@ionelectricity/lan');
 
 module.exports = function(RED) {
     "use strict";
@@ -6,12 +7,47 @@ module.exports = function(RED) {
     const FID = { EVEPQI: 6, EVENTS: 7 };
     const FID_NAMES = { 6: "EVEPQI", 7: "EVENTS" };
 
+    // --- Device Settings Node ---
+    // Holds the one connection to the relay, from the ion-lan package, that every node using these
+    // settings shares. The package sends one request at a time, as the relay needs.
     function HanBreakerConfigNode(n) {
         RED.nodes.createNode(this, n);
-        this.host = n.host;
-        this.port = n.port || 80;
+        const node = this;
+        node.host = n.host;
+        node.port = n.port || 80;
+
+        const options = {
+            // Problems the package works around, such as a relay that stops answering for a while.
+            logger: { warn: (message) => node.warn(message), info: (message) => node.log(message) },
+        };
+        const port = parseInt(n.port, 10);
+        if (port > 0) options.port = port;
+        if (n.https === "true" || n.https === "false") options.https = n.https === "true";
+        if (node.credentials && node.credentials.passcode) options.passcode = String(node.credentials.passcode);
+        const tls = n.tls ? RED.nodes.getNode(n.tls) : null;
+        if (tls) {
+            // Node-RED's TLS configuration: the CA that signed the relay's HTTPS certificate, and a
+            // client certificate and its key for a relay that asks for one.
+            const tlsOptions = tls.addTLSOptions({});
+            if (tlsOptions.ca) options.caCert = tlsOptions.ca;
+            if (tlsOptions.cert) options.clientCert = tlsOptions.cert;
+            if (tlsOptions.key) options.clientKey = tlsOptions.key;
+            if (tlsOptions.rejectUnauthorized === false) options.verify = false;
+            if (tlsOptions.pfx || tlsOptions.passphrase) {
+                node.error("The TLS configuration uses a PKCS#12 file or a key passphrase, which this node can't use: give it PEM files and a key without a passphrase.");
+            }
+        }
+        try {
+            node.relay = new SmartRelay(node.host, options);
+        } catch (err) {
+            node.error(`Can't use these device settings: ${err.message}`);
+            return;
+        }
+        node.on("close", () => node.relay.close());
     }
-    RED.nodes.registerType("hanbreaker-config", HanBreakerConfigNode);
+    RED.nodes.registerType("hanbreaker-config", HanBreakerConfigNode, {
+        credentials: { passcode: { type: "password" } }
+    });
 
     // --- Main Driver Node ---
     function HanBreakerNode(config) {
@@ -28,12 +64,11 @@ module.exports = function(RED) {
         node.fftTimer = null;
         node.isPolling = false;
         node.isPollingFft = false;
-        node.deviceMode = "4F"; 
         node.deviceId = "Unknown_MAC";
         node.lastIndices = [];
         node.fileQueue = [];
 
-        if (!node.device) return node.status({ fill: "red", shape: "ring", text: "Missing Device Config" });
+        if (!node.device || !node.device.relay) return node.status({ fill: "red", shape: "ring", text: "Missing Device Config" });
 
         const executeHttp = (path, method = 'POST', body = null) => {
             return new Promise((resolve, reject) => {
@@ -58,13 +93,6 @@ module.exports = function(RED) {
                 if (body) req.write(bodyStr);
                 req.end();
             });
-        };
-
-        const initDevice = async () => {
-            try {
-                const info = await executeHttp('/api/deviceInfo', 'GET');
-                if (info && info.deviceMode) node.deviceMode = info.deviceMode;
-            } catch (err) { node.warn(`Failed to fetch /api/deviceInfo.`); }
         };
 
         const pollDevice = async () => {
@@ -124,37 +152,39 @@ module.exports = function(RED) {
             node.isPollingFft = false;
         };
 
+        // Commands go through the package. It refuses to switch a line that follows its timetable, waits
+        // the 3 seconds the relay needs after a mode change, and finishes once the relay reports the change.
         node.on('input', async function(msg, send, done) {
             try {
-                let line = msg.payload.line !== undefined ? parseInt(msg.payload.line) : 0;
-                let targetArray = node.deviceMode === "3F+N" ? [1, 1, 1, 1] : [0, 0, 0, 0];
-                if (node.deviceMode !== "3F+N") targetArray[line] = 1;
+                if (msg.topic === "setMode" || msg.topic === "setState") {
+                    const relay = node.device.relay;
+                    const line = msg.payload.line !== undefined ? parseInt(msg.payload.line, 10) : 0;
+                    if (!(line >= 0 && line <= 3)) throw new RangeError(`msg.payload.line must be 0 to 3, not ${msg.payload.line}`);
+                    // A three-phase relay switches all its lines together, so a command addresses the whole relay.
+                    const channels = (await relay.variant()) === RelayVariant.THREE_PHASE ? undefined : line + 1;
 
-                if (msg.topic === "setMode") {
-                    let modeValue = parseInt(msg.payload.mode) === 1 ? 1 : 0;
-                    let modeArray = [255, 255, 255, 255];
-                    for (let i = 0; i < 4; i++) if (targetArray[i] === 1) modeArray[i] = modeValue;
-                    await executeHttp('/api/enableRelayComand', 'POST', { relayMode: modeArray });
-                } else if (msg.topic === "setState") {
-                    let isTurnOn = (msg.payload.state === true || msg.payload.state === 1 || msg.payload.state === "ON");
-                    let cmdObj = isTurnOn ? { setRelay: targetArray } : { resetRelay: targetArray };
-                    await executeHttp('/api/relayComand', 'POST', cmdObj);
+                    if (msg.topic === "setMode") {
+                        const mode = parseInt(msg.payload.mode, 10) === 1 ? RelayMode.MANUAL : RelayMode.TIMETABLE;
+                        await relay.setMode(mode, channels);
+                    } else {
+                        const on = msg.payload.state === true || msg.payload.state === 1 || msg.payload.state === "ON";
+                        await (on ? relay.turnOn(channels) : relay.turnOff(channels));
+                    }
                 }
                 if (done) done();
             } catch (err) {
-                node.error(`Command failed: ${err.message}`, msg);
+                // Node-RED 1.0 and newer report an error passed to done(); older versions need node.error().
                 if (done) done(err);
+                else node.error(`Command failed: ${err.message}`, msg);
             }
         });
 
-        initDevice().then(() => {
-            node.timer = setInterval(pollDevice, node.pollInterval);
-            setTimeout(pollDevice, 500); 
-            if (node.fetchFft) {
-                node.fftTimer = setInterval(pollFft, node.fftInterval);
-                setTimeout(pollFft, 1500); 
-            }
-        });
+        node.timer = setInterval(pollDevice, node.pollInterval);
+        setTimeout(pollDevice, 500);
+        if (node.fetchFft) {
+            node.fftTimer = setInterval(pollFft, node.fftInterval);
+            setTimeout(pollFft, 1500);
+        }
 
         node.on("close", function() { 
             if (node.timer) clearInterval(node.timer); 
