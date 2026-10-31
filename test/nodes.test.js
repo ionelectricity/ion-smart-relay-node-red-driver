@@ -7,7 +7,7 @@
 // the simulator script, simulator/ion_sim.py in the ion-lan repository. The simulator needs
 // Python 3: python3, or the interpreter that PYTHON names.
 //
-//   ION_LAN_SIMULATOR=/path/to/ion-lan/simulator/ion_sim.py node --test test/
+//   ION_LAN_SIMULATOR=/path/to/ion-lan/simulator/ion_sim.py node --test test/nodes.test.js
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
