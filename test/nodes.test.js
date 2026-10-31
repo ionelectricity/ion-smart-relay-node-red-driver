@@ -220,7 +220,10 @@ test('switches a channel, and its events reach the formatter', { skip }, async (
     // The node takes the event logs as it finds them after its first reading, and passes on the
     // events logged after that. So from its second reading on, a new event reaches the second output.
     await waitFor(() => outputs(node, 0).filter((msg) => msg.topic === 'telemetry').length >= 2, 'two readings');
-    await control(relay.port, { pq_event: { channel: 3, type: 'DIP', duration: 70, value: 175.5, dvss: 4 } });
+    await control(relay.port, {
+      pq_event: { channel: 3, type: 'DIP', duration: 70, value: 175.5, dvss: 4 },
+      system_event: 'SYNCHRONIZED', // the relay's clock was synchronised
+    });
 
     // Channel 1 starts on and follows its timetable, which ignores switch commands. So the node
     // refuses to switch it, and sends nothing.
@@ -248,18 +251,25 @@ test('switches a channel, and its events reach the formatter', { skip }, async (
         fed += 1;
         await input(formatter, structuredClone(msg));
       }
-      return find('pqi_events', 'DIP') && find('system_events', 'RELAYCHANGED');
-    }, 'the dip and the relay change, through the formatter');
+      return find('pqi_events', 'DIP') && find('system_events', 'SYNCHRONIZED') && find('system_events', 'RELAYCHANGED');
+    }, 'the dip, the clock synchronisation and the relay change, through the formatter');
 
     const dip = find('pqi_events', 'DIP');
     assert.deepEqual(dip.tags, { channel: 'channel_3', device: SERIAL, type: 'DIP' });
     assert.deepEqual(dip.fields, { duration: 70, value: 175.5, dvss: 4 }); // ms, V and V
     assert.ok(dip.timestamp instanceof Date);
 
+    // A clock event holds the device clock before and after, in ISO 8601.
+    const synchronized = find('system_events', 'SYNCHRONIZED');
+    const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+    assert.equal(synchronized.fields.state, 0);
+    assert.match(synchronized.fields.oldvalue, iso);
+    assert.match(synchronized.fields.newvalue, iso);
+
     const change = find('system_events', 'RELAYCHANGED');
     assert.deepEqual(change.tags, { device: SERIAL, type: 'RELAYCHANGED' });
-    // The relays before and after, as the device's raw bytes: relay code 09 is on, 08 is off.
-    assert.deepEqual(change.fields, { state: 0, oldvalue: '0909080800000000', newvalue: '0809080800000000' });
+    // The relays before and after, line 1 first.
+    assert.deepEqual(change.fields, { state: 0, oldvalue: 'ON,ON,OFF,OFF', newvalue: 'OFF,ON,OFF,OFF' });
     assert.ok(change.timestamp instanceof Date);
     assert.deepEqual(node.errors, []);
   } finally {

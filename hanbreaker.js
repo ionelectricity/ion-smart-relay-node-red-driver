@@ -4,8 +4,8 @@ const { RelayMode, RelayVariant, SmartRelay } = require('@ionelectricity/lan');
 module.exports = function(RED) {
     "use strict";
 
-    const FID = { EVEPQI: 6, EVENTS: 7 };
-    const FID_NAMES = { 6: "EVEPQI", 7: "EVENTS" };
+    // How long the relay node waits before reading the relay again, after an error that waiting won't fix.
+    const RESTART_DELAY_MS = 60000;
 
     // --- Device Settings Node ---
     // Holds the one connection to the relay, from the ion-lan package, that every node using these
@@ -60,13 +60,9 @@ module.exports = function(RED) {
         node.fetchFft = config.fetchFft;
         node.fftInterval = Math.max(5, parseInt(config.fftInterval) || 10) * 1000;
 
-        node.timer = null;
         node.fftTimer = null;
-        node.isPolling = false;
         node.isPollingFft = false;
         node.deviceId = "Unknown_MAC";
-        node.lastIndices = [];
-        node.fileQueue = [];
 
         if (!node.device || !node.device.relay) return node.status({ fill: "red", shape: "ring", text: "Missing Device Config" });
 
@@ -95,51 +91,48 @@ module.exports = function(RED) {
             });
         };
 
-        const pollDevice = async () => {
-            if (node.isPolling) return;
-            node.isPolling = true;
+        const relay = node.device.relay;
+        let monitor = null;
+        let restartTimer = null;
+        let closing = false;
+        let askingSerial = null;
 
-            try {
-                // 1. Live Telemetry
-                const mData = await executeHttp('/api/readInfo', 'POST', { page: "pageMData" });
-                node.send([{ topic: "telemetry", deviceId: node.deviceId, payload: mData }, null]); // Output 1
-
-                // 2. Fetch File Indices & Serial
-                const pageInfo = await executeHttp('/api/readInfo', 'POST', { page: "pageInfo" });
-                if (pageInfo.serial_number) node.deviceId = pageInfo.serial_number;
-                const currentIndices = pageInfo.index || [];
-
-                if (node.lastIndices.length === 0) {
-                    node.lastIndices = currentIndices;
-                } else if (node.fetchEvents) {
-                    for (let fid of [FID.EVEPQI, FID.EVENTS]) {
-                        let oldIdx = node.lastIndices[fid] || 0;
-                        let newIdx = currentIndices[fid] || 0;
-                        if (newIdx > oldIdx) {
-                            for (let i = oldIdx; i < newIdx; i++) node.fileQueue.push({ fn: FID_NAMES[fid], index: i });
-                        }
-                    }
-                    node.lastIndices = currentIndices;
-                }
-
-                // 3. Process Events
-                let filesProcessed = 0;
-                while (node.fileQueue.length > 0 && filesProcessed < 3) {
-                    const fileReq = node.fileQueue.shift();
-                    try {
-                        const fileData = await executeHttp('/api/readFile', 'POST', { fn: fileReq.fn, addr: 1, index: fileReq.index });
-                        node.send([null, { topic: fileReq.fn, deviceId: node.deviceId, payload: fileData }]); // Output 2
-                        filesProcessed++;
-                    } catch (err) {
-                        node.fileQueue.unshift(fileReq); 
-                        break; 
-                    }
-                }
-                node.status({ fill: "green", shape: "dot", text: `idle` });
-            } catch (err) {
-                node.status({ fill: "red", shape: "ring", text: "comm error" });
+        // The relay's serial number names the device in the messages, once the node has read it.
+        const learnSerial = () => {
+            if (node.deviceId === "Unknown_MAC" && !askingSerial) {
+                askingSerial = relay.info()
+                    .then((info) => { if (info.serialNumber) node.deviceId = info.serialNumber; })
+                    .catch(() => {})
+                    .finally(() => { askingSerial = null; });
             }
-            node.isPolling = false;
+            return askingSerial || Promise.resolve();
+        };
+
+        // Readings and events come from the package's monitor, which reads the relay in the background
+        // and rides out a relay that stops answering for a while. An error that waiting won't fix, such
+        // as a wrong passcode, stops the monitor: the node reports it and starts again a minute later.
+        const startMonitor = () => {
+            restartTimer = null;
+            learnSerial().then(() => {
+                if (closing) return;
+                monitor = relay.monitor({ intervalSeconds: node.pollInterval / 1000, events: Boolean(node.fetchEvents) });
+                monitor.on("reading", (reading) => {
+                    learnSerial();
+                    node.send([{ topic: "telemetry", deviceId: node.deviceId, payload: reading }, null]); // Output 1
+                    node.status({ fill: "green", shape: "dot", text: "idle" });
+                });
+                monitor.on("event", (event) => {
+                    // The topic says what happened: relay_changed, power_quality_event or device_event.
+                    node.send([null, { topic: event.type, deviceId: node.deviceId, payload: event }]); // Output 2
+                });
+                monitor.on("error", (err) => {
+                    monitor = null;
+                    if (closing) return;
+                    node.status({ fill: "red", shape: "ring", text: "comm error" });
+                    node.error(`Can't read the relay: ${err.message}`);
+                    restartTimer = setTimeout(startMonitor, RESTART_DELAY_MS);
+                });
+            }).catch((err) => node.error(`Can't read the relay: ${err.message}`));
         };
 
         const pollFft = async () => {
@@ -179,16 +172,18 @@ module.exports = function(RED) {
             }
         });
 
-        node.timer = setInterval(pollDevice, node.pollInterval);
-        setTimeout(pollDevice, 500);
+        startMonitor();
         if (node.fetchFft) {
             node.fftTimer = setInterval(pollFft, node.fftInterval);
             setTimeout(pollFft, 1500);
         }
 
-        node.on("close", function() { 
-            if (node.timer) clearInterval(node.timer); 
-            if (node.fftTimer) clearInterval(node.fftTimer); 
+        node.on("close", function(removed, done) {
+            closing = true;
+            if (restartTimer) clearTimeout(restartTimer);
+            if (node.fftTimer) clearInterval(node.fftTimer);
+            // stop() resolves once polling has ended; nothing is sent after it.
+            (monitor ? monitor.stop() : Promise.resolve()).then(() => done());
         });
     }
     RED.nodes.registerType("hanbreaker", HanBreakerNode);
@@ -206,26 +201,25 @@ module.exports = function(RED) {
             let batch = [];
             const timestamp = new Date(); 
 
-            // 1. Live Telemetry
-            if (msg.topic === "telemetry" && msg.payload.m_data) {
-                msg.payload.m_data.forEach((lineData, index) => {
+            // 1. Live Telemetry: a reading of the relay, one point per channel
+            if (msg.topic === "telemetry" && Array.isArray(msg.payload.channels)) {
+                msg.payload.channels.forEach((channel) => {
                     batch.push({
                         measurement: "meter_readings",
-                        tags: { channel: `channel_${index + 1}`, device: deviceId },
+                        tags: { channel: `channel_${channel.channel}`, device: deviceId },
                         fields: {
-                            vrms: Number(lineData.vrms || 0),
-                            irms: Number(lineData.irms || 0),
-                            pActive: Number(lineData.pactive || 0),
-                            pApparent: Number(lineData.papparent || 0),
-                            freq: Number(lineData.freq || 0),
-                            powerFactor: Number(lineData.pfactor || 0),
-                            eap: Number(lineData.eap || 0),
-                            eam: Number(lineData.eam || 0),
-                            vthds: Number(lineData.vthds || 0),
-                            ithds: Number(lineData.ithds || 0),
-                            relayState: (lineData.relay & 1) === 1 ? 1 : 0,
-                            manualMode: (msg.payload._meta && msg.payload._meta.relayManualState) 
-                                        ? (msg.payload._meta.relayManualState[index] === 1 ? 1 : 0) : 0
+                            vrms: Number(channel.voltage || 0),
+                            irms: Number(channel.current || 0),
+                            pActive: Number(channel.activePower || 0),
+                            pApparent: Number(channel.apparentPower || 0),
+                            freq: Number(channel.frequency || 0),
+                            powerFactor: Number(channel.powerFactor || 0),
+                            eap: Number(channel.energyImported || 0),
+                            eam: Number(channel.energyExported || 0),
+                            vthds: Number(channel.voltageThd || 0),
+                            ithds: Number(channel.currentThd || 0),
+                            relayState: channel.relayOn ? 1 : 0,
+                            manualMode: channel.mode === "manual" ? 1 : 0
                         },
                         timestamp: timestamp
                     });
@@ -252,24 +246,36 @@ module.exports = function(RED) {
                     }
                 }
             }
-            // 3. EVEPQI (Power Quality Events)
-            else if (msg.topic === "EVEPQI" && msg.payload.logevepqi) {
-                let ev = msg.payload.logevepqi;
+            // 3. Power-quality events: duration in ms, the voltage and its steady-state change in V
+            else if (msg.topic === "power_quality_event") {
+                const ev = msg.payload;
                 batch.push({
                     measurement: "pqi_events",
-                    tags: { channel: `channel_${ev.channel + 1}`, device: deviceId, type: ev.type },
-                    fields: { duration: Number(ev.duration || 0), value: Number(ev.value || 0), dvss: Number(ev.dvss || 0) },
-                    timestamp: new Date(ev.utc)
+                    tags: { channel: `channel_${ev.channel}`, device: deviceId, type: ev.rawType },
+                    fields: {
+                        duration: Math.round(Number(ev.duration || 0) * 1000),
+                        value: Number(ev.voltage || 0),
+                        dvss: Number(ev.steadyStateChange || 0)
+                    },
+                    timestamp: new Date(ev.time)
                 });
             }
-            // 4. EVENTS (System/Relay Events)
-            else if (msg.topic === "EVENTS" && msg.payload.logevents) {
-                let ev = msg.payload.logevents;
+            // 4. System events: relay changes, power-ups and clock changes. oldvalue and newvalue hold the
+            // relays before and after, line 1 first, such as "ON,ON,OFF,OFF", or the device clock in ISO 8601.
+            else if (msg.topic === "relay_changed" || msg.topic === "device_event") {
+                const ev = msg.payload;
+                const changed = msg.topic === "relay_changed";
+                const relays = (states) => Array.from(states || [], (on) => (on ? "ON" : "OFF")).join(",");
+                const clock = (time) => (time ? new Date(time).toISOString() : "");
                 batch.push({
                     measurement: "system_events",
-                    tags: { device: deviceId, type: ev.type },
-                    fields: { state: Number(ev.state || 0), oldvalue: String(ev.oldvalue || ""), newvalue: String(ev.newvalue || "") },
-                    timestamp: new Date(ev.utc)
+                    tags: { device: deviceId, type: changed ? "RELAYCHANGED" : ev.rawType },
+                    fields: {
+                        state: 0,
+                        oldvalue: changed ? relays(ev.before) : clock(ev.clockBefore),
+                        newvalue: changed ? relays(ev.after) : clock(ev.clockAfter)
+                    },
+                    timestamp: new Date(ev.time)
                 });
             }
 
