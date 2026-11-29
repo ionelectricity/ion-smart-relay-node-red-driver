@@ -1,6 +1,6 @@
-<!-- 1. Configuration Node -->
+<!-- 1. Device settings (config node) -->
 <script type="text/javascript">
-    RED.nodes.registerType('hanbreaker-config', {
+    RED.nodes.registerType('ion-smart-relay-config', {
         category: 'config',
         defaults: {
             name: { value: "" },
@@ -12,11 +12,11 @@
         credentials: {
             passcode: { type: "password" }
         },
-        label: function() { return this.name || this.host || "HanBreaker Config"; }
+        label: function() { return this.name || this.host || "iON Smart Relay"; }
     });
 </script>
 
-<script type="text/html" data-template-name="hanbreaker-config">
+<script type="text/html" data-template-name="ion-smart-relay-config">
     <div class="form-row">
         <label for="node-config-input-name"><i class="fa fa-tag"></i> Name</label>
         <input type="text" id="node-config-input-name" placeholder="Device Name">
@@ -47,24 +47,25 @@
     </div>
 </script>
 
-<!-- 2. Main Driver Node -->
+<!-- 2. Relay node -->
 <script type="text/javascript">
-    RED.nodes.registerType('hanbreaker', {
+    RED.nodes.registerType('ion-smart-relay', {
         category: 'network',
         color: '#4B7930',
         defaults: {
             name: { value: "" },
-            device: { type: "hanbreaker-config", required: true },
+            device: { type: "ion-smart-relay-config", required: true },
             pollInterval: { value: 3, validate: function(v) { return v >= 3; } },
             fetchEvents: { value: true },
-            fetchFft: { value: false }, 
+            fetchFft: { value: false },
             fftInterval: { value: 10, validate: function(v) { return v >= 5; } }
         },
         inputs: 1,
         outputs: 2,
         outputLabels: ["Live Telemetry & FFT", "System & PQI Events"],
         icon: "bridge.svg",
-        label: function() { return this.name || "HanBreaker"; },
+        paletteLabel: "smart relay",
+        label: function() { return this.name || "iON Smart Relay"; },
         oneditprepare: function() {
             $("#node-input-fetchFft").on("change", function() {
                 if ($(this).is(":checked")) $(".row-fft-interval").show();
@@ -75,7 +76,7 @@
     });
 </script>
 
-<script type="text/html" data-template-name="hanbreaker">
+<script type="text/html" data-template-name="ion-smart-relay">
     <div class="form-row"><label for="node-input-device"><i class="fa fa-server"></i> Device</label><input type="text" id="node-input-device"></div>
     <div class="form-row"><label for="node-input-pollInterval"><i class="fa fa-clock-o"></i> Poll Rate (s)</label><input type="number" id="node-input-pollInterval" min="3"></div>
     <div class="form-row">
@@ -89,22 +90,4 @@
     </div>
     <hr>
     <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name" placeholder="Name"></div>
-</script>
-
-<!-- 3. InfluxDB Formatter Node -->
-<script type="text/javascript">
-    RED.nodes.registerType('hanbreaker-influx', {
-        category: 'network',
-        color: '#8BADC1',
-        defaults: { name: { value: "" } },
-        inputs: 1,
-        outputs: 1,
-        icon: "db.svg",
-        label: function() { return this.name || "Format for InfluxDB"; }
-    });
-</script>
-
-<script type="text/html" data-template-name="hanbreaker-influx">
-    <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
-    <div class="form-tips">Connect any output from the HanBreaker node to this node, and wire this directly into an <b>influxdb batch</b> node.</div>
 </script>
