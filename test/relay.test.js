@@ -209,12 +209,15 @@ test('a locked group takes no command until it is released', { skip }, async () 
         assert.equal(await requestCount(port, 'PATCH /api/relays'), 0);
         assert.equal(await requestCount(port, 'PATCH /api/relays/modes'), 0);
 
-        // release without groups releases the locked groups only.
-        error = await command(received, relay, { topic: 'release' });
-        assert.equal(error, null);
+        // release without groups releases the locked groups only. Sent together with a switch
+        // command, it runs first: the node carries out commands one at a time, in order.
+        const [released, switched] = await Promise.all([
+            command(received, relay, { topic: 'release' }),
+            command(received, relay, { topic: 'turnOn', payload: { groups: [2] } }),
+        ]);
+        assert.equal(released, null);
+        assert.equal(switched, null);
         assert.deepEqual((await deviceState(port)).modes, { group_1: 'schedule', group_2: 'manual_override' });
-        error = await command(received, relay, { topic: 'turnOn', payload: { groups: [2] } });
-        assert.equal(error, null);
         assert.deepEqual((await deviceState(port)).on.slice(2), [true, true]);
 
         // A group switched by hand on the panel, released by number.

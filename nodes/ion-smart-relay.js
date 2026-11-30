@@ -161,7 +161,8 @@ module.exports = function(RED) {
             .replace(/setMode\(RelayMode\.MANUAL_OVERRIDE, (\d+|\[[\d, ]*\])\)/g, (call, groups) => (err.name === "RelayLockedError"
                 ? `a release command (msg.topic "release", msg.payload {"groups": ${groups}})`
                 : `a setMode command (msg.topic "setMode", msg.payload {"groups": ${groups}, "mode": "manual_override"})`))
-            .replace("Wait for setMode() to resolve", "Wait for the setMode command to complete");
+            .replace("Wait for setMode() to resolve", "Wait for the setMode command to complete")
+            .replace("read() shows the groups' states", "the node's next reading shows the groups' states");
         if (message !== err.message) err.message = message;
         return err;
     }
@@ -291,10 +292,17 @@ module.exports = function(RED) {
             node.isPollingFft = false;
         };
 
-        // Commands: msg.topic names one, msg.payload holds its groups. A command finishes once the
-        // relay reports the change; a refused or failed one reaches the Catch nodes, once.
+        // Commands: msg.topic names one, msg.payload holds its groups. They run one at a time, in the
+        // order they came. A command finishes once the relay reports the change; a refused or failed
+        // one reaches the Catch nodes, once. Commands still waiting when the flow stops aren't sent.
+        let commands = Promise.resolve();
         node.on("input", function(msg, send, done) {
-            runCommand(relay, msg).then((reading) => {
+            const run = commands.then(() => {
+                if (closing) throw new Error("The flow stopped before the command could be sent, so it wasn't.");
+                return runCommand(relay, msg);
+            });
+            commands = run.catch(() => {});
+            run.then((reading) => {
                 // The reading taken once the relay reported the change: the status shows it at once.
                 if (reading && Array.isArray(reading.groups) && !closing) node.status(statusOf(reading));
                 if (done) done();
