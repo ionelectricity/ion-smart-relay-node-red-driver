@@ -22,7 +22,7 @@ const skip = SIMULATOR ? false : 'ION_LAN_SIMULATOR names no simulator script';
 function nodeModules() {
     const pkg = require(path.join(ROOT, 'package.json'));
     const own = [...new Set(Object.values(pkg['node-red'].nodes))].map((file) => require(path.join(ROOT, file)));
-    const core = ['common/24-complete.js', 'common/25-catch.js', 'network/05-tls.js']
+    const core = ['common/24-complete.js', 'common/25-catch.js', 'common/25-status.js', 'network/05-tls.js']
         .map((file) => require(require.resolve(`@node-red/nodes/core/${file}`, { paths: [path.dirname(require.resolve('node-red'))] })));
     return [...own, ...core];
 }
@@ -87,6 +87,33 @@ const control = (port, actions) => simulator(port, 'POST', '/__sim/control', act
 /** The simulated device's state: GET /__sim/state. */
 const deviceState = (port) => simulator(port, 'GET', '/__sim/state');
 
+/**
+ * The relay routes a driver may use (SPEC §2): reads, the group map, and the group routes for
+ * switching and modes. Everything else (the old bitmask commands, grouping, settings) is out.
+ */
+const RELAY_ROUTES = new Set([
+    'GET /api/deviceInfo',
+    'POST /api/readInfo',
+    'POST /api/readFile',
+    'GET /api/relays/groups',
+    'GET /api/relays',
+    'PATCH /api/relays',
+    'GET /api/relays/modes',
+    'PATCH /api/relays/modes',
+]);
+
+/** The routes the simulated device was asked for that a driver may not use. */
+async function forbiddenRequests(port) {
+    const { requests } = await deviceState(port);
+    return Object.keys(requests).filter((route) => !route.startsWith('GET /__sim') && !route.startsWith('POST /__sim') && !RELAY_ROUTES.has(route));
+}
+
+/** How many requests the simulated device got for one route, such as "PATCH /api/relays". */
+async function requestCount(port, route) {
+    const { requests } = await deviceState(port);
+    return requests[route] || 0;
+}
+
 /** Wait until check() returns something truthy, and return that. */
 async function waitFor(check, what, timeoutMs = 20000) {
     const deadline = Date.now() + timeoutMs;
@@ -143,4 +170,6 @@ async function command(received, node, msg, timeoutMs = 30000) {
     }, `the end of command ${JSON.stringify(msg)}`, timeoutMs).then(({ error }) => error);
 }
 
-module.exports = { command, control, deviceState, helper, loadFlow, skip, sleep, startSimulator, unloadFlow, waitFor };
+module.exports = {
+    command, control, deviceState, forbiddenRequests, helper, loadFlow, requestCount, skip, sleep, startSimulator, unloadFlow, waitFor,
+};

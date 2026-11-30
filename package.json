@@ -15,6 +15,9 @@
     "engines": {
         "node": ">=18"
     },
+    "scripts": {
+        "test": "node --test test/*.test.js"
+    },
     "files": [
         "nodes/",
         "README.md",
