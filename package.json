@@ -10,7 +10,7 @@
         "url": "git+https://github.com/ionelectricity/ion-smart-relay-node-red-driver.git"
     },
     "dependencies": {
-        "@ionelectricity/lan": "^0.1.0"
+        "@ionelectricity/lan": "^0.2.0"
     },
     "engines": {
         "node": ">=18"
@@ -20,12 +20,24 @@
         "README.md",
         "LICENSE.md"
     ],
-    "keywords": ["node-red", "ion", "ionelectricity", "ion intelligent electricity", "smart relay", "energy", "energy meter"],
+    "keywords": [
+        "node-red",
+        "ion",
+        "ionelectricity",
+        "ion intelligent electricity",
+        "smart relay",
+        "energy",
+        "energy meter"
+    ],
     "node-red": {
         "version": ">=3.0.0",
         "nodes": {
             "ion-smart-relay": "nodes/ion-smart-relay.js",
             "ion-influx": "nodes/ion-influx.js"
         }
+    },
+    "devDependencies": {
+        "node-red": "^5.0.10",
+        "node-red-node-test-helper": "^0.3.6"
     }
 }

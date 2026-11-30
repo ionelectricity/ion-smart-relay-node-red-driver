@@ -19,7 +19,7 @@
 <script type="text/html" data-template-name="ion-smart-relay-config">
     <div class="form-row">
         <label for="node-config-input-name"><i class="fa fa-tag"></i> Name</label>
-        <input type="text" id="node-config-input-name" placeholder="Device Name">
+        <input type="text" id="node-config-input-name" placeholder="Kitchen relay">
     </div>
     <div class="form-row">
         <label for="node-config-input-host"><i class="fa fa-globe"></i> Address</label>
@@ -47,10 +47,27 @@
     </div>
 </script>
 
+<script type="text/html" data-help-name="ion-smart-relay-config">
+    <p>How to reach one iON Smart Relay on the local network. Every node that uses these settings shares one connection, and the relay gets one request at a time.</p>
+    <h3>Settings</h3>
+    <dl class="message-properties">
+        <dt>Address <span class="property-type">string</span></dt>
+        <dd>The relay's IP address, such as <code>192.168.1.50</code>. Its mDNS name works too, but mDNS doesn't work on every network.</dd>
+        <dt class="optional">Port <span class="property-type">number</span></dt>
+        <dd>Empty: 443 for HTTPS, 80 for plain HTTP.</dd>
+        <dt>HTTPS</dt>
+        <dd><i>Detect</i> tries HTTPS first and uses plain HTTP only when nothing answers on the HTTPS port. A certificate that isn't trusted is an error, never a reason to use plain HTTP.</dd>
+        <dt class="optional">Passcode <span class="property-type">string</span></dt>
+        <dd>The relay's 8-digit passcode, if it asks for one. It is kept with the flow's credentials, so it isn't exported with the flow.</dd>
+        <dt class="optional">TLS</dt>
+        <dd>A TLS configuration with the CA certificate that signed the relay's HTTPS certificate, and a client certificate and key for a relay that only accepts clients with one. PEM files only: a PKCS#12 file or a key passphrase isn't supported.</dd>
+    </dl>
+</script>
+
 <!-- 2. Relay node -->
 <script type="text/javascript">
     RED.nodes.registerType('ion-smart-relay', {
-        category: 'network',
+        category: 'iON',
         color: '#4B7930',
         defaults: {
             name: { value: "" },
@@ -62,7 +79,8 @@
         },
         inputs: 1,
         outputs: 2,
-        outputLabels: ["Live Telemetry & FFT", "System & PQI Events"],
+        outputLabels: ["readings and harmonics", "events"],
+        inputLabels: "commands",
         icon: "bridge.svg",
         paletteLabel: "smart relay",
         label: function() { return this.name || "iON Smart Relay"; },
@@ -78,16 +96,63 @@
 
 <script type="text/html" data-template-name="ion-smart-relay">
     <div class="form-row"><label for="node-input-device"><i class="fa fa-server"></i> Device</label><input type="text" id="node-input-device"></div>
-    <div class="form-row"><label for="node-input-pollInterval"><i class="fa fa-clock-o"></i> Poll Rate (s)</label><input type="number" id="node-input-pollInterval" min="3"></div>
+    <div class="form-row"><label for="node-input-pollInterval"><i class="fa fa-clock-o"></i> Read every (s)</label><input type="number" id="node-input-pollInterval" min="3"></div>
     <div class="form-row">
-        <label><i class="fa fa-download"></i> Auto-Fetch</label>
-        <input type="checkbox" id="node-input-fetchEvents" style="display:inline-block; width:auto; vertical-align:top;"> Events (System & PQI)
-        <input type="checkbox" id="node-input-fetchFft" style="display:inline-block; width:auto; vertical-align:top; margin-left: 15px;"> Harmonics (FFT)
+        <label><i class="fa fa-download"></i> Also send</label>
+        <input type="checkbox" id="node-input-fetchEvents" style="display:inline-block; width:auto; vertical-align:top;"> Events
+        <input type="checkbox" id="node-input-fetchFft" style="display:inline-block; width:auto; vertical-align:top; margin-left: 15px;"> Harmonics
     </div>
     <div class="form-row row-fft-interval">
-        <label for="node-input-fftInterval"><i class="fa fa-bar-chart"></i> FFT Rate (s)</label>
+        <label for="node-input-fftInterval"><i class="fa fa-bar-chart"></i> Harmonics every (s)</label>
         <input type="number" id="node-input-fftInterval" min="5" placeholder="10">
     </div>
     <hr>
-    <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name" placeholder="Name"></div>
+    <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name" placeholder="iON Smart Relay"></div>
+</script>
+
+<script type="text/html" data-help-name="ion-smart-relay">
+    <p>Reads an iON Smart Relay on the local network, sends its readings and events, and switches its relay groups.</p>
+    <p>The relay measures four channels. Its relays switch in groups: each channel belongs to one group, every channel of a group switches together, and a group exists while at least one channel is in it. The installer sets up the groups. Measurements are per channel; switches and modes are per group.</p>
+
+    <h3>Inputs</h3>
+    <dl class="message-properties">
+        <dt>topic <span class="property-type">string</span></dt>
+        <dd>The command: <code>turnOn</code>, <code>turnOff</code>, <code>switch</code>, <code>setMode</code> or <code>release</code>.</dd>
+        <dt class="optional">payload.groups <span class="property-type">number | array</span></dt>
+        <dd>The groups (1 to 4) for <code>turnOn</code>, <code>turnOff</code>, <code>setMode</code> and <code>release</code>: one number, a list, or left out for every group. An empty list does nothing.</dd>
+        <dt class="optional">payload.states <span class="property-type">object</span></dt>
+        <dd>For <code>switch</code>: each group's new state, such as <code>{"1": true, "2": false}</code>.</dd>
+        <dt class="optional">payload.mode <span class="property-type">string</span></dt>
+        <dd>For <code>setMode</code>: <code>schedule</code>, <code>manual_override</code> or <code>managed</code>.</dd>
+        <dt class="optional">payload.timeout <span class="property-type">number</span></dt>
+        <dd>Seconds to wait for the relay to report the change. 10 by default.</dd>
+    </dl>
+
+    <h3>Outputs</h3>
+    <ol class="node-ports">
+        <li>Readings and harmonics
+            <dl class="message-properties">
+                <dt>topic <span class="property-type">string</span></dt>
+                <dd><code>telemetry</code> for a reading, <code>fft</code> for harmonics.</dd>
+                <dt>deviceId <span class="property-type">string</span></dt>
+                <dd>The relay's serial number (null until the node has read it).</dd>
+                <dt>payload <span class="property-type">object</span></dt>
+                <dd>A reading: <code>time</code>, <code>stale</code>, the totals, <code>channels</code> (one per channel, with its <code>group</code>) and <code>groups</code> (each existing group with its <code>channels</code>, <code>on</code>, <code>mode</code>, <code>locked</code> and <code>switchable</code>).</dd>
+            </dl>
+        </li>
+        <li>Events
+            <dl class="message-properties">
+                <dt>topic <span class="property-type">string</span></dt>
+                <dd><code>relay_changed</code>, <code>power_quality_event</code>, <code>device_event</code>, or <code>groups_changed</code> when the installer regroups the channels.</dd>
+                <dt>payload <span class="property-type">object</span></dt>
+                <dd>The event.</dd>
+            </dl>
+        </li>
+    </ol>
+
+    <h3>Details</h3>
+    <p>A group takes <code>turnOn</code>, <code>turnOff</code> and <code>switch</code> only in the mode <code>manual_override</code> (or <code>schedule_override</code>). In any other mode the node refuses the command and sends nothing: put the group in <code>manual_override</code> with <code>setMode</code> first.</p>
+    <p>A group whose protection tripped (<code>fault</code>) or that was switched by hand on the panel (<code>local_control</code>) is locked. It takes only <code>manual_override</code>, which releases the lock: that is what <code>release</code> sends. Without groups, <code>release</code> releases every locked group.</p>
+    <p>A command finishes once the relay reports the change, which can take up to 10 seconds. Then the node reports the message as done, to Complete nodes. A refused or failed command reaches the Catch nodes once, and <code>msg.error.message</code> starts with the error's name, such as <code>RelayModeError</code>.</p>
+    <p>While the relay doesn't answer, the node keeps trying. An error that waiting won't fix, such as a wrong passcode, turns the status red and reaches the Catch nodes once; the node tries again every minute.</p>
 </script>

@@ -1,10 +1,14 @@
-const { RelayMode, RelayVariant, SmartRelay } = require('@ionelectricity/lan');
+const { RelayMode, SmartRelay } = require('@ionelectricity/lan');
 
 module.exports = function(RED) {
     "use strict";
 
     // How long the relay node waits before reading the relay again, after an error that waiting won't fix.
     const RESTART_DELAY_MS = 60000;
+    // The modes a group can be put in, by their names on the wire (RelayMode's values).
+    const COMMANDABLE_MODES = ["schedule", "manual_override", "managed"];
+    // The commands the relay node takes, by msg.topic in lower case.
+    const COMMANDS = { turnon: "turnOn", turnoff: "turnOff", switch: "switch", setmode: "setMode", release: "release" };
 
     // --- Device settings (config node) ---
     // Holds the one connection to the relay, from the ion-lan package, that every node using these
@@ -47,6 +51,131 @@ module.exports = function(RED) {
         credentials: { passcode: { type: "password" } }
     });
 
+    // --- Commands: msg.payload in, the package's arguments out ---
+
+    /**
+     * The groups a command names, from msg.payload.groups: a group number, a list of them, or a
+     * string such as "1,2". undefined (every group) when it's left out; [] for an empty list, which
+     * names no group at all.
+     */
+    function groupsOf(payload) {
+        const value = payload.groups;
+        if (value === undefined || value === null || value === "") return undefined;
+        const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [value];
+        return list.map((item) => {
+            const group = typeof item === "string" && /^\s*\d+\s*$/.test(item) ? Number(item) : item;
+            if (!Number.isInteger(group)) {
+                throw new TypeError(`msg.payload.groups must be a group number, a list of them, or left out for every group, not ${JSON.stringify(value)}.`);
+            }
+            return group;
+        });
+    }
+
+    /** true or false, from a group's new state in a switch command. */
+    function stateOf(group, value) {
+        if (value === true || value === 1) return true;
+        if (value === false || value === 0) return false;
+        const text = typeof value === "string" ? value.trim().toLowerCase() : null;
+        if (text === "on" || text === "true" || text === "1") return true;
+        if (text === "off" || text === "false" || text === "0") return false;
+        throw new TypeError(`The new state of group ${group} must be true or false ("on" and "off" work too), not ${JSON.stringify(value)}.`);
+    }
+
+    /** The groups and new states of a switch command, from msg.payload.states: { "1": true, "2": false }. */
+    function statesOf(payload) {
+        const states = payload.states;
+        const entries = states !== null && typeof states === "object" && !Array.isArray(states) ? Object.entries(states) : [];
+        if (entries.length === 0) {
+            throw new TypeError('switch needs msg.payload.states, the groups and their new states, such as { "1": true, "2": false }.');
+        }
+        const chosen = {};
+        for (const [key, value] of entries) {
+            if (!/^\s*\d+\s*$/.test(key)) throw new TypeError(`msg.payload.states takes group numbers, not ${JSON.stringify(key)}.`);
+            chosen[Number(key)] = stateOf(key.trim(), value);
+        }
+        return chosen;
+    }
+
+    /** The package's command options, from msg.payload.timeout: seconds to wait for the relay. */
+    function optionsOf(payload) {
+        if (payload.timeout === undefined || payload.timeout === null || payload.timeout === "") return {};
+        const seconds = Number(payload.timeout);
+        if (!(seconds > 0) || !Number.isFinite(seconds)) {
+            throw new TypeError(`msg.payload.timeout must be a number of seconds, not ${JSON.stringify(payload.timeout)}.`);
+        }
+        return { timeoutSeconds: seconds };
+    }
+
+    /** msg.payload as an object: nothing (undefined, null or "") is an empty one. */
+    function payloadOf(msg) {
+        const payload = msg.payload;
+        if (payload === undefined || payload === null || payload === "") return {};
+        if (typeof payload !== "object" || Array.isArray(payload)) {
+            throw new TypeError(`msg.payload must be an object, such as { "groups": [1, 2] }, or empty for every group, not ${JSON.stringify(payload)}.`);
+        }
+        return payload;
+    }
+
+    /**
+     * Carry out one command. The package checks the groups and their modes before it sends
+     * anything, waits the 3 seconds the relay needs between a mode change and a switch command,
+     * and resolves once the relay reports the change.
+     */
+    async function runCommand(relay, msg) {
+        const name = typeof msg.topic === "string" ? COMMANDS[msg.topic.trim().toLowerCase()] : undefined;
+        if (!name) {
+            throw new TypeError(`Unknown command ${JSON.stringify(msg.topic)}: msg.topic must be turnOn, turnOff, switch, setMode or release.`);
+        }
+        const payload = payloadOf(msg);
+        const options = optionsOf(payload);
+        if (name === "switch") return relay.switch(statesOf(payload), options);
+
+        const groups = groupsOf(payload);
+        if (groups !== undefined && groups.length === 0) return null; // an empty list: nothing to do
+        if (name === "turnOn") return relay.turnOn(groups, options);
+        if (name === "turnOff") return relay.turnOff(groups, options);
+        if (name === "setMode") {
+            const mode = typeof payload.mode === "string" ? payload.mode.trim().toLowerCase() : payload.mode;
+            if (!COMMANDABLE_MODES.includes(mode)) {
+                throw new TypeError(`setMode needs msg.payload.mode: "schedule", "manual_override" or "managed", not ${JSON.stringify(payload.mode)}.`);
+            }
+            return relay.setMode(mode, groups, options);
+        }
+        // release: manual_override, the one mode a locked group takes, releases its lock. Without
+        // groups, it releases every group that is locked, and leaves the others as they are.
+        let chosen = groups;
+        if (chosen === undefined) {
+            chosen = (await relay.readGroups()).filter((group) => group.locked).map((group) => group.group);
+            if (chosen.length === 0) return null;
+        }
+        return relay.setMode(RelayMode.MANUAL_OVERRIDE, chosen, options);
+    }
+
+    // --- How the node describes the groups ---
+
+    /** "Group 1: channels 1, 2, 3". */
+    const describeGroup = (group) => `Group ${group.group}: channel${group.channels.length === 1 ? "" : "s"} ${group.channels.join(", ")}`;
+    /** Which channels are in which group, to notice an installer regrouping them. */
+    const layoutOf = (groups) => groups.map((group) => ({ group: group.group, channels: [...group.channels] }));
+    const sameLayout = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+    /** The node's status after a reading: each group's state, such as "G1 on · G2 off · G3 fault". */
+    function statusOf(reading) {
+        const parts = reading.groups.map((group) => {
+            if (group.locked) return `G${group.group} ${group.mode === "local_control" ? "local control" : "fault"}`;
+            return `G${group.group} ${group.on ? "on" : "off"}`;
+        });
+        const text = (reading.stale ? "stale reading: " : "") + (parts.length > 0 ? parts.join(" · ") : "no groups");
+        const fill = reading.stale || reading.groups.some((group) => group.locked) ? "yellow" : "green";
+        return { fill, shape: "dot", text };
+    }
+
+    /** A short status for an error that stopped the readings. */
+    function errorStatus(err) {
+        const text = { AuthenticationError: "passcode or certificate refused", TLSError: "TLS error" }[err.name] || "can't read the relay";
+        return { fill: "red", shape: "ring", text };
+    }
+
     // --- Relay node ---
     function SmartRelayNode(config) {
         RED.nodes.createNode(this, config);
@@ -60,19 +189,21 @@ module.exports = function(RED) {
 
         node.fftTimer = null;
         node.isPollingFft = false;
-        node.deviceId = "Unknown_MAC";
+        node.deviceId = null; // the relay's serial number, once the node has read it
 
-        if (!node.device || !node.device.relay) return node.status({ fill: "red", shape: "ring", text: "Missing Device Config" });
+        if (!node.device || !node.device.relay) return node.status({ fill: "red", shape: "ring", text: "no usable device settings" });
 
         const relay = node.device.relay;
         let monitor = null;
         let restartTimer = null;
         let closing = false;
         let askingSerial = null;
+        let layout = null; // the groups' channels, from the latest reading
+        let reportedError = null; // the last error reported, so that it isn't reported again every minute
 
         // The relay's serial number names the device in the messages, once the node has read it.
         const learnSerial = () => {
-            if (node.deviceId === "Unknown_MAC" && !askingSerial) {
+            if (node.deviceId === null && !askingSerial) {
                 askingSerial = relay.info()
                     .then((info) => { if (info.serialNumber) node.deviceId = info.serialNumber; })
                     .catch(() => {})
@@ -81,9 +212,22 @@ module.exports = function(RED) {
             return askingSerial || Promise.resolve();
         };
 
+        // An installer can regroup the channels while the node runs. Readings always carry the
+        // groups as they are; when they change, the node logs it once and says so on output 2.
+        const noticeGroups = (reading) => {
+            const now = layoutOf(reading.groups);
+            if (layout !== null && !sameLayout(layout, now)) {
+                node.log(`The relay's groups changed: ${reading.groups.map(describeGroup).join("; ")}.`);
+                const payload = { time: reading.time, before: layout, after: now };
+                node.send([null, { topic: "groups_changed", deviceId: node.deviceId, payload }]); // Output 2
+            }
+            layout = now;
+        };
+
         // Readings and events come from the package's monitor, which reads the relay in the background
         // and rides out a relay that stops answering for a while. An error that waiting won't fix, such
-        // as a wrong passcode, stops the monitor: the node reports it and starts again a minute later.
+        // as a wrong passcode, stops the monitor: the node reports it once, through the Catch nodes, and
+        // starts again a minute later.
         const startMonitor = () => {
             restartTimer = null;
             learnSerial().then(() => {
@@ -91,8 +235,10 @@ module.exports = function(RED) {
                 monitor = relay.monitor({ intervalSeconds: node.pollInterval / 1000, events: Boolean(node.fetchEvents) });
                 monitor.on("reading", (reading) => {
                     learnSerial();
+                    reportedError = null;
+                    noticeGroups(reading);
                     node.send([{ topic: "telemetry", deviceId: node.deviceId, payload: reading }, null]); // Output 1
-                    node.status({ fill: "green", shape: "dot", text: "idle" });
+                    node.status(statusOf(reading));
                 });
                 monitor.on("event", (event) => {
                     // The topic says what happened: relay_changed, power_quality_event or device_event.
@@ -101,8 +247,13 @@ module.exports = function(RED) {
                 monitor.on("error", (err) => {
                     monitor = null;
                     if (closing) return;
-                    node.status({ fill: "red", shape: "ring", text: "comm error" });
-                    node.error(`Can't read the relay: ${err.message}`);
+                    node.status(errorStatus(err));
+                    const text = `Can't read the relay: ${err.message}`;
+                    if (text !== reportedError) {
+                        reportedError = text;
+                        const payload = { name: err.name, message: err.message };
+                        node.error(text, { topic: "error", deviceId: node.deviceId, payload });
+                    }
                     restartTimer = setTimeout(startMonitor, RESTART_DELAY_MS);
                 });
             }).catch((err) => node.error(`Can't read the relay: ${err.message}`));
@@ -125,31 +276,16 @@ module.exports = function(RED) {
             node.isPollingFft = false;
         };
 
-        // Commands go through the package. It refuses to switch a line that follows its timetable, waits
-        // the 3 seconds the relay needs after a mode change, and finishes once the relay reports the change.
-        node.on('input', async function(msg, send, done) {
-            try {
-                if (msg.topic === "setMode" || msg.topic === "setState") {
-                    const relay = node.device.relay;
-                    const line = msg.payload.line !== undefined ? parseInt(msg.payload.line, 10) : 0;
-                    if (!(line >= 0 && line <= 3)) throw new RangeError(`msg.payload.line must be 0 to 3, not ${msg.payload.line}`);
-                    // A three-phase relay switches all its lines together, so a command addresses the whole relay.
-                    const channels = (await relay.variant()) === RelayVariant.THREE_PHASE ? undefined : line + 1;
-
-                    if (msg.topic === "setMode") {
-                        const mode = parseInt(msg.payload.mode, 10) === 1 ? RelayMode.MANUAL : RelayMode.TIMETABLE;
-                        await relay.setMode(mode, channels);
-                    } else {
-                        const on = msg.payload.state === true || msg.payload.state === 1 || msg.payload.state === "ON";
-                        await (on ? relay.turnOn(channels) : relay.turnOff(channels));
-                    }
-                }
+        // Commands: msg.topic names one, msg.payload holds its groups. A command finishes once the
+        // relay reports the change; a refused or failed one reaches the Catch nodes, once.
+        node.on("input", function(msg, send, done) {
+            runCommand(relay, msg).then(() => {
                 if (done) done();
-            } catch (err) {
+            }, (err) => {
                 // Node-RED 1.0 and newer report an error passed to done(); older versions need node.error().
                 if (done) done(err);
                 else node.error(`Command failed: ${err.message}`, msg);
-            }
+            });
         });
 
         startMonitor();
