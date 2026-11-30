@@ -84,6 +84,6 @@
     </dl>
 
     <h3>Details</h3>
-    <p>The HANblue reads the meter every 60 seconds unless it was set otherwise. The node checks for a new reading as often as the setting says, at least every 10 seconds, and sends each reading once.</p>
-    <p>While the HANblue doesn't answer, or hasn't read the meter yet, the node keeps trying and logs a warning. An error that waiting won't fix turns the status red and reaches the Catch nodes once; the node tries again every minute. A failed read asked for by a message reaches the Catch nodes too.</p>
+    <p>The HANblue reads the meter every 60 seconds unless it was set otherwise. The node checks for a new reading as often as the setting says (10 seconds apart or more) and sends each new reading once. A message asks for the latest reading, which may be one the node sent already.</p>
+    <p>While the HANblue doesn't answer, or hasn't read the meter yet, the node keeps trying and logs a warning; after three of the HANblue's read intervals without a reading, the status turns yellow. An error that waiting won't fix turns the status red and reaches the Catch nodes once; the node tries again every minute. A failed read asked for by a message reaches the Catch nodes too.</p>
 </script>

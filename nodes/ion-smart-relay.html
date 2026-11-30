@@ -119,7 +119,7 @@
         <dt>topic <span class="property-type">string</span></dt>
         <dd>The command: <code>turnOn</code>, <code>turnOff</code>, <code>switch</code>, <code>setMode</code> or <code>release</code>.</dd>
         <dt class="optional">payload.groups <span class="property-type">number | array</span></dt>
-        <dd>The groups (1 to 4) for <code>turnOn</code>, <code>turnOff</code>, <code>setMode</code> and <code>release</code>: one number, a list, or left out for every group. An empty list does nothing.</dd>
+        <dd>The groups (1 to 4) for <code>turnOn</code>, <code>turnOff</code>, <code>setMode</code> and <code>release</code>: one number, a list, or left out for every group. An empty list, <code>""</code> or <code>null</code> names no group and does nothing. A key the command doesn't take is an error.</dd>
         <dt class="optional">payload.states <span class="property-type">object</span></dt>
         <dd>For <code>switch</code>: each group's new state, such as <code>{"1": true, "2": false}</code>.</dd>
         <dt class="optional">payload.mode <span class="property-type">string</span></dt>
@@ -151,8 +151,8 @@
     </ol>
 
     <h3>Details</h3>
-    <p>A group takes <code>turnOn</code>, <code>turnOff</code> and <code>switch</code> only in the mode <code>manual_override</code> (or <code>schedule_override</code>). In any other mode the node refuses the command and sends nothing: put the group in <code>manual_override</code> with <code>setMode</code> first.</p>
-    <p>A group whose protection tripped (<code>fault</code>) or that was switched by hand on the panel (<code>local_control</code>) is locked. It takes only <code>manual_override</code>, which releases the lock: that is what <code>release</code> sends. Without groups, <code>release</code> releases every locked group.</p>
+    <p>The node sends <code>turnOn</code>, <code>turnOff</code> and <code>switch</code> only for groups in the mode <code>manual_override</code> (or <code>schedule_override</code>), as the iON app does: in other modes the schedule, demand management or the relay itself drives the group. Otherwise it refuses the command and sends nothing: put the group in <code>manual_override</code> with <code>setMode</code> first.</p>
+    <p>A group whose protection tripped (<code>fault</code>) or that was switched by hand on the panel (<code>local_control</code>) is locked. It takes only <code>release</code>, which puts it in <code>manual_override</code> and leaves its relays as they are; <code>setMode</code> refuses a locked group, so a trip is never cleared by accident. <code>release</code> releases the locked groups among those it names, or every locked group without groups; it leaves the others as they are.</p>
     <p>Commands run one at a time, in the order they come. A command finishes once the relay reports the change, which can take a few seconds, and the node waits the 3 seconds the relay needs between a mode change and a switch command. Then the node reports the message as done, to Complete nodes. A refused or failed command reaches the Catch nodes once: <code>msg.error.message</code> starts with the error's name, such as <code>RelayModeError</code>, <code>RelayLockedError</code>, <code>GroupError</code> or <code>CommandTimeoutError</code>, and says what to send instead.</p>
-    <p>While the relay doesn't answer, the node keeps trying. An error that waiting won't fix, such as a wrong passcode, turns the status red and reaches the Catch nodes once; the node tries again every minute.</p>
+    <p>While the relay doesn't answer, the node keeps trying, logs a warning, and after three readings missed its status turns yellow: <i>no reading for … s</i>. An error that waiting won't fix, such as a wrong passcode, turns the status red and reaches the Catch nodes once; the node tries again every minute. When the flow stops, the node finishes the command under way and drops the ones still waiting, with a warning.</p>
 </script>

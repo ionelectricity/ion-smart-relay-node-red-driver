@@ -60,7 +60,7 @@ Measurements come per channel. Switching and modes go per group, and each group 
 | `fault` | A protection tripped; `modeCause` says which, such as `overvoltage`. **Locked.** | No |
 | `unknown` | A mode the package doesn't know. | No |
 
-`setMode` chooses one of the first three. The relay only reports the others. A locked group takes no command until it is released: `release` puts it in `manual_override` and leaves its relays as they are. Check why it locked first: a protection trips for a reason.
+`setMode` chooses one of the first three. The relay only reports the others. A locked group takes no command until it is released: only `release` releases it, putting it in `manual_override` and leaving its relays as they are. Check why it locked first: a protection trips for a reason.
 
 ## Smart relay node
 
@@ -76,14 +76,14 @@ Its settings are the device, how often to read the relay (every 3 seconds or mor
 | `turnOff` | As for `turnOn` | Switches them off. |
 | `switch` | `{"states": {"1": true, "2": false}}` (`"on"` and `"off"` work too) | Switches some on and some off, in one command. |
 | `setMode` | `{"groups": [2], "mode": "manual_override"}`; no groups for every group | Gives the groups the mode `schedule`, `manual_override` or `managed`. |
-| `release` | `{"groups": [2]}`; no groups for every locked group | Releases locked groups: puts them in `manual_override`. |
+| `release` | `{"groups": [2]}`; no groups for every locked group | Releases the locked groups among those named: puts them in `manual_override`, leaving their relays as they are. Groups that aren't locked keep their mode. |
 
-Each command also takes `timeout`, the seconds to wait for the relay (10 by default). An empty list of groups does nothing. The topics are case-insensitive.
+Each command also takes `timeout`, the seconds to wait for the relay (10 by default). Only a payload without `groups` means every group: an empty list, `""` and `null` name no group, and the command does nothing. A key the command doesn't take, such as `group` or a version 2 `line`, is an error, so a typo never reaches the relay as "every group". The topics are case-insensitive.
 
 The node checks the groups first and sends nothing when one of them can't take the command:
 
-- `turnOn`, `turnOff` and `switch` need groups in `manual_override` (or `schedule_override`): send `setMode` with `manual_override` first. In any other mode the relay would ignore them.
-- A locked group takes only `release` (or `setMode` with `manual_override`, the same thing).
+- `turnOn`, `turnOff` and `switch` need groups in `manual_override` (or `schedule_override`): send `setMode` with `manual_override` first. The node refuses them in other modes, as the iON app does, because there the schedule, demand management or the relay itself drives the group.
+- A locked group takes only `release`. `setMode` refuses it, even with `manual_override`, so that a routine "every group to manual override" never clears a protection trip.
 - A group must exist: with the channels in groups 1 and 2, group 3 doesn't.
 
 A command finishes once the relay reports the change, which can take a few seconds, and then the node reports the message as done to the flow's Complete nodes. The node waits the 3 seconds the relay needs between a mode change and the next switch command, so a flow needs no delay of its own. A refused or failed command reaches the flow's Catch nodes once; `msg.error.message` starts with the error's name and says what to send instead:
@@ -93,7 +93,7 @@ A command finishes once the relay reports the change, which can take a few secon
 | `RelayModeError` | The group's mode doesn't take the command, a mode change is still under way, or the relay refused a mode change. |
 | `RelayLockedError` | The group is locked (`fault` or `local_control`). |
 | `GroupError` | The group doesn't exist. |
-| `CommandTimeoutError` | The relay took the command but didn't report the change in time. It keeps the command and may still carry it out. |
+| `CommandTimeoutError` | The relay took the command but didn't report the change in time: it keeps the command and may still carry it out. Also when an earlier command for the other state was still under way after the timeout; then nothing was sent. |
 | `TypeError` | The message isn't a command the node knows, or its payload is wrong. |
 | Others | The relay can't be reached, refused the passcode, and so on: see the [package's errors](https://github.com/ionelectricity/ion-lan/blob/main/js/README.md#errors). |
 
@@ -131,11 +131,13 @@ Each event the relay logs from the moment the node starts, with `msg.deviceId`. 
 - `relay_changed`: relays switched, by a command, the schedule, demand management or a protection. `payload.changes` lists each channel that switched and its new state; `payload.before` and `payload.after` hold all four relays.
 - `power_quality_event`: an interruption, a dip, a swell or a rapid voltage change on one channel, with `channel`, `kind`, `start`, `duration` in seconds and `voltage` in V.
 - `device_event`: the relay powered up, or its clock was set or synchronised, with `kind`, `clockBefore` and `clockAfter`.
-- `groups_changed`: an installer regrouped the channels while the node runs. `payload.before` and `payload.after` list the groups and their channels, such as `[{"group": 1, "channels": [1, 2]}, {"group": 2, "channels": [3, 4]}]`. The readings carry the new groups from then on, and the node logs the change once.
+- `groups_changed`: an installer regrouped the channels while the node runs. `payload.before` and `payload.after` list the groups and their channels, such as `[{"group": 1, "channels": [1, 2]}, {"group": 2, "channels": [3, 4]}]`. The readings carry the new groups from then on, and the node logs the change once. The package reads the relay's group map again as soon as the set of groups changes, and otherwise every minute, so a channel moved between two groups that both stay shows within a minute.
 
 ### Status
 
-The node's status shows each group, such as `G1 on · G2 off · G3 fault`: green, yellow while a group is locked or the reading is stale. While the relay doesn't answer, the node keeps trying and logs a warning. An error that waiting won't fix, such as a wrong passcode, turns the status red and reaches the Catch nodes once, with `msg.topic` `"error"`; the node tries again every minute.
+The node's status shows each group, such as `G1 on · G2 off · G3 fault`: green, yellow while a group is locked or the reading is stale. While the relay doesn't answer, the node keeps trying and logs a warning, and after three readings missed (15 seconds at least) the status turns yellow: `no reading for 18 s`. An error that waiting won't fix, such as a wrong passcode, turns the status red and reaches the Catch nodes once, with `msg.topic` `"error"`; the node tries again every minute.
+
+When the flow stops or is deployed again, the node finishes the command under way, so it can't reach the relay afterwards, and drops the commands still waiting, with one warning.
 
 ## HANblue node
 
@@ -158,13 +160,13 @@ The HANblue reads the electricity meter through its customer port, every 60 seco
 
 A value the meter doesn't report is `null`. `activePower` is the whole installation's, negative while it exports; `time` is the meter's own clock; `supplyOn` is false while the meter's own breaker cuts the supply. `phases` has one entry per phase the meter reports, `tariffs` one per tariff. Units as for the relay, with reactive power in var and reactive energy in varh.
 
-**Input:** any message reads the meter's latest reading now and is sent on with it, `msg.topic` `"telemetry"` and the reading in `msg.payload`; a failed read reaches the Catch nodes.
+**Input:** any message reads the meter's latest reading now and is sent on with it, `msg.topic` `"telemetry"` and the reading in `msg.payload`: the latest reading, which may be one the node sent already (the formatter's points carry the meter's time, so a repeat makes no new points). A failed read reaches the Catch nodes.
 
-The status shows the power, such as `2875 W` or `exporting 1200 W`, and `supply off` in yellow. While the HANblue doesn't answer, or hasn't read the meter yet, the node keeps trying and logs a warning; an error that waiting won't fix turns the status red, reaches the Catch nodes once and is tried again every minute.
+The status shows the power, such as `2875 W` or `exporting 1200 W`, and `supply off` in yellow. While the HANblue doesn't answer, or hasn't read the meter yet, the node keeps trying and logs a warning, and after three of the HANblue's read intervals without a reading the status turns yellow. An error that waiting won't fix turns the status red, reaches the Catch nodes once and is tried again every minute.
 
 ## Format for InfluxDB
 
-Wire the outputs of the relay and HANblue nodes into this node, and this node into an *influx batch* node. Readings are timestamped when they arrive, events with their own time. Other messages, such as `groups_changed`, make no points.
+Wire the outputs of the relay and HANblue nodes into this node, and this node into an *influx batch* node. The relay's readings are timestamped when they arrive (the relay's clock may be wrong), its events with their own time, and the HANblue's readings with the meter's time. Other messages, such as `groups_changed`, make no points.
 
 The relay's points are tagged with `device`, the relay's serial number:
 
@@ -178,7 +180,7 @@ The relay's points are tagged with `device`, the relay's serial number:
 
 For a relay change, `oldvalue` and `newvalue` list the four relays before and after, channel 1 first, such as `ON,ON,OFF,OFF`. For a clock event, they hold the relay's clock before and after, in ISO 8601 UTC.
 
-The HANblue's points are named as the Telegraf input for iON devices (ion-telegraf) names them, so one dashboard serves both, and are tagged with `device_id`, the HANblue's ID. A value the meter doesn't report makes no field.
+The HANblue's points have the names that the Telegraf input for iON devices (ion-telegraf) gives them, so the same queries work on both, and are tagged with `device_id`, the HANblue's ID. A value the meter doesn't report makes no field. node-red-contrib-influxdb writes every number as a float, while Telegraf writes `supply_on` and `active_tariff` as integers, so keep the two writers in separate buckets: InfluxDB refuses a field whose type changes.
 
 | Measurement | Made from | Other tags | Fields |
 |---|---|---|---|
@@ -196,12 +198,12 @@ In Node-RED's editor, *Import > Examples > @ionelectricity/node-red-contrib-ion*
 A command from a function node looks the same:
 
 ```js
-// Switch group 2 off, whatever drove it before.
+// Take group 2 off its schedule or demand management, and switch it off.
 node.send({ topic: "setMode", payload: { groups: [2], mode: "manual_override" } });
 node.send({ topic: "turnOff", payload: { groups: [2] } });
 ```
 
-The relay node carries out one command at a time, in order, so the second waits for the first.
+The relay node carries out one command at a time, in order, so the second waits for the first. If group 2 is locked, both fail with `RelayLockedError`: release it with `{ topic: "release", payload: { groups: [2] } }` once you know why it locked.
 
 ## Changes in version 3
 
@@ -209,10 +211,10 @@ Version 3 follows the relay's firmware from per-channel switching to relay group
 
 - **Names.** The package is `@ionelectricity/node-red-contrib-ion`; the node types are `ion-smart-relay-config`, `ion-smart-relay` and `ion-influx`, in the palette category *iON*.
 - **HANblue.** New nodes `ion-hanblue-config` and `ion-hanblue` send the electricity meter's readings, and the formatter makes `ion_hanblue`, `ion_hanblue_phase` and `ion_hanblue_tariff` points of them.
-- **Commands per group.** `turnOn`, `turnOff`, `switch`, `setMode` (`schedule`, `manual_override`, `managed`) and `release` replace `setState` and `setMode` per line (`payload.line`, modes 0 and 1). The three-phase rule is gone: a three-phase load is a group of three channels.
+- **Commands per group.** `turnOn`, `turnOff`, `switch`, `setMode` (`schedule`, `manual_override`, `managed`) and `release` replace `setState` and `setMode` per line (`payload.line`, modes 0 and 1). The three-phase rule is gone: a three-phase load is a group of three channels. Only `release` releases a locked group. Commands run one at a time, in order.
 - **Readings** carry `groups`, and each channel its `group`; channels no longer have a `mode`. Output 2 sends `groups_changed` when the channels are regrouped.
-- **Errors.** A command's error says what to send instead and reaches the Catch nodes once. An error that stops the readings reaches them too, once, instead of only being logged.
-- **Status** shows each group's state.
+- **Errors.** A command's error says what to send instead and reaches the Catch nodes once. An error that stops the readings reaches them too, once, instead of only being logged. A node without usable device settings fails each command instead of ignoring it.
+- **Status** shows each group's state, and when the readings stop.
 - **InfluxDB.** `channel` tags are `1` to `4` (were `channel_1` to `channel_4`); `meter_readings` gain a `group` tag and lose `manualMode`; `relay_groups` is new.
 - Help texts in the editor, and two example flows.
 
@@ -221,6 +223,7 @@ Version 3 follows the relay's firmware from per-channel switching to relay group
 The tests run the nodes in a real Node-RED runtime (node-red-node-test-helper) against the device simulator of the ion-lan repository, which needs Python 3. Node-RED 5, which the tests install, needs Node.js 22.9 or newer.
 
 ```bash
+(cd /path/to/ion-lan/js && npm install && npm run build)   # the package's dist/, which isn't in git
 npm install --no-save /path/to/ion-lan/js    # the package, Node-RED and the test helper; writes no lockfile
 ION_LAN_SIMULATOR=/path/to/ion-lan/simulator/ion_sim.py npm test
 ```
