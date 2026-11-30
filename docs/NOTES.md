@@ -51,7 +51,9 @@ Last run (2026-11-30, Node 22.23.4, Node-RED 5.0.10, Python 3.11.15): 22 tests p
 
 A behavioural review of the branch (scratch, not committed) found eleven issues; the commit "Fixes from the review" (1c027f1) and the docs commit after it fixed them. Left as they are: `schedule_override` isn't tested in the node (ion-lan's tests cover it; a group gets there only through another client's command); the "once" of a monitor error isn't tested across the one-minute restart; a second relay node on the same device settings can change a group between a release's read and its command (one request long).
 
-Not tested: a real relay or HANblue (none in the sandbox); the editor in a browser; Node-RED 3 and 4 (the tests run Node-RED 5; the nodes use only APIs that Node-RED 1.0 already had); TLS and mTLS through a Node-RED TLS node (the code path is unchanged from version 2, and ion-lan's own tests cover HTTPS and mTLS); writing the points into a real InfluxDB through node-red-contrib-influxdb.
+Also checked by hand (scratch scripts, not committed): the README's install, both packages packed and installed into a fresh Node-RED user folder, then loaded by an embedded Node-RED 5.0.10: the three node sets (five types) load without errors, both examples are registered, and the editor serves the five help texts. The test setup from a fresh clone of the pushed branch: 22 tests pass.
+
+Not tested: a real relay or HANblue (none in the sandbox); the editor in a browser (its scripts run in a sandbox, and Node-RED serves them); Node-RED 3 and 4 (the tests run Node-RED 5; the nodes use only APIs that Node-RED 1.0 already had); TLS and mTLS through a Node-RED TLS node (the code path is unchanged from version 2, and ion-lan's own tests cover HTTPS and mTLS); writing the points into a real InfluxDB through node-red-contrib-influxdb.
 
 ## Open for Gustavo
 
