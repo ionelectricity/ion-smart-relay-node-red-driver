@@ -22,7 +22,10 @@ const skip = SIMULATOR ? false : 'ION_LAN_SIMULATOR names no simulator script';
 function nodeModules() {
     const pkg = require(path.join(ROOT, 'package.json'));
     const own = [...new Set(Object.values(pkg['node-red'].nodes))].map((file) => require(path.join(ROOT, file)));
-    const core = ['common/24-complete.js', 'common/25-catch.js', 'common/25-status.js', 'network/05-tls.js']
+    const core = [
+        'common/20-inject.js', 'common/24-complete.js', 'common/25-catch.js', 'common/25-status.js', 'common/90-comment.js',
+        'function/10-function.js', 'network/05-tls.js',
+    ]
         .map((file) => require(require.resolve(`@node-red/nodes/core/${file}`, { paths: [path.dirname(require.resolve('node-red'))] })));
     return [...own, ...core];
 }

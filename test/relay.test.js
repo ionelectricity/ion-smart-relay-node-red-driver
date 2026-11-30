@@ -114,8 +114,10 @@ test('switches groups and sets their modes; a refused command sends nothing and 
 
         // A group on its schedule takes no switch command: the node refuses it and sends nothing.
         let error = await command(received, relay, { topic: 'turnOn', payload: { groups: 2 } });
-        assert.match(error.message, /^RelayModeError: /);
-        assert.match(error.message, /manual_override/i);
+        assert.match(error.message, /^RelayModeError: .*group 2 \(schedule\)/);
+        // The advice names the message to send, not the package's method.
+        assert.match(error.message, /a setMode command \(msg\.topic "setMode", msg\.payload \{"groups": 2, "mode": "manual_override"\}\)/);
+        assert.doesNotMatch(error.message, /RelayMode\./);
         assert.equal(await requestCount(port, 'PATCH /api/relays'), 0);
 
         error = await command(received, relay, { topic: 'setMode', payload: { groups: [2], mode: 'manual_override' } });
@@ -200,7 +202,8 @@ test('a locked group takes no command until it is released', { skip }, async () 
         assert.equal(point.fields.modeCause, 'overvoltage');
 
         let error = await command(received, relay, { topic: 'turnOn', payload: { groups: 2 } });
-        assert.match(error.message, /^RelayLockedError: /);
+        assert.match(error.message, /^RelayLockedError: Group 2 is locked because a protection tripped \(fault_overvoltage\)/);
+        assert.match(error.message, /a release command \(msg\.topic "release", msg\.payload \{"groups": 2\}\)/);
         error = await command(received, relay, { topic: 'setMode', payload: { groups: 2, mode: 'schedule' } });
         assert.match(error.message, /^RelayLockedError: /);
         assert.equal(await requestCount(port, 'PATCH /api/relays'), 0);

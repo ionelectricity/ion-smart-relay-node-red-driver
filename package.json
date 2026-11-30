@@ -20,6 +20,7 @@
     },
     "files": [
         "nodes/",
+        "examples/",
         "README.md",
         "LICENSE.md"
     ],

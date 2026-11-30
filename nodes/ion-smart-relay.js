@@ -5,8 +5,8 @@ module.exports = function(RED) {
 
     // How long the relay node waits before reading the relay again, after an error that waiting won't fix.
     const RESTART_DELAY_MS = 60000;
-    // The modes a group can be put in, by their names on the wire (RelayMode's values).
-    const COMMANDABLE_MODES = ["schedule", "manual_override", "managed"];
+    // The modes a group can be put in: schedule, manual_override and managed.
+    const COMMANDABLE_MODES = RelayMode.COMMANDABLE;
     // The commands the relay node takes, by msg.topic in lower case.
     const COMMANDS = { turnon: "turnOn", turnoff: "turnOff", switch: "switch", setmode: "setMode", release: "release" };
 
@@ -151,6 +151,21 @@ module.exports = function(RED) {
         return relay.setMode(RelayMode.MANUAL_OVERRIDE, chosen, options);
     }
 
+    /**
+     * The package's errors give advice in its own terms, such as setMode(RelayMode.MANUAL_OVERRIDE, 2);
+     * a flow sends messages instead, so the node names the message to send.
+     */
+    function inFlowTerms(err) {
+        if (!(err instanceof Error) || typeof err.message !== "string") return err;
+        const message = err.message
+            .replace(/setMode\(RelayMode\.MANUAL_OVERRIDE, (\d+|\[[\d, ]*\])\)/g, (call, groups) => (err.name === "RelayLockedError"
+                ? `a release command (msg.topic "release", msg.payload {"groups": ${groups}})`
+                : `a setMode command (msg.topic "setMode", msg.payload {"groups": ${groups}, "mode": "manual_override"})`))
+            .replace("Wait for setMode() to resolve", "Wait for the setMode command to complete");
+        if (message !== err.message) err.message = message;
+        return err;
+    }
+
     // --- How the node describes the groups ---
 
     /** "Group 1: channels 1, 2, 3". */
@@ -279,9 +294,12 @@ module.exports = function(RED) {
         // Commands: msg.topic names one, msg.payload holds its groups. A command finishes once the
         // relay reports the change; a refused or failed one reaches the Catch nodes, once.
         node.on("input", function(msg, send, done) {
-            runCommand(relay, msg).then(() => {
+            runCommand(relay, msg).then((reading) => {
+                // The reading taken once the relay reported the change: the status shows it at once.
+                if (reading && Array.isArray(reading.groups) && !closing) node.status(statusOf(reading));
                 if (done) done();
             }, (err) => {
+                err = inFlowTerms(err);
                 // Node-RED 1.0 and newer report an error passed to done(); older versions need node.error().
                 if (done) done(err);
                 else node.error(`Command failed: ${err.message}`, msg);
