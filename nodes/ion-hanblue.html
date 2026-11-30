@@ -1,0 +1,89 @@
+<!-- 1. Device settings (config node) -->
+<script type="text/javascript">
+    RED.nodes.registerType('ion-hanblue-config', {
+        category: 'config',
+        defaults: {
+            name: { value: "" },
+            host: { value: "", required: true },
+            port: { value: "", validate: RED.validators.number(true) }
+        },
+        label: function() { return this.name || this.host || "HANblue"; }
+    });
+</script>
+
+<script type="text/html" data-template-name="ion-hanblue-config">
+    <div class="form-row">
+        <label for="node-config-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-config-input-name" placeholder="Meter">
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-host"><i class="fa fa-globe"></i> Address</label>
+        <input type="text" id="node-config-input-host" placeholder="192.168.1.60">
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-port"><i class="fa fa-server"></i> Port</label>
+        <input type="text" id="node-config-input-port" placeholder="80">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="ion-hanblue-config">
+    <p>How to reach one HANblue, the reader on the electricity meter's customer port, on the local network. Every node that uses these settings shares one connection.</p>
+    <h3>Settings</h3>
+    <dl class="message-properties">
+        <dt>Address <span class="property-type">string</span></dt>
+        <dd>The HANblue's IP address, such as <code>192.168.1.60</code>. Its mDNS name works too, but mDNS doesn't work on every network.</dd>
+        <dt class="optional">Port <span class="property-type">number</span></dt>
+        <dd>Empty for 80. The HANblue serves plain HTTP and asks for no passcode.</dd>
+    </dl>
+</script>
+
+<!-- 2. HANblue node -->
+<script type="text/javascript">
+    RED.nodes.registerType('ion-hanblue', {
+        category: 'iON',
+        color: '#5B9BD5',
+        defaults: {
+            name: { value: "" },
+            device: { type: "ion-hanblue-config", required: true },
+            interval: { value: 60, validate: function(v) { return v >= 10; } }
+        },
+        inputs: 1,
+        outputs: 1,
+        inputLabels: "read now",
+        outputLabels: ["meter readings"],
+        icon: "font-awesome/fa-tachometer",
+        paletteLabel: "HANblue",
+        label: function() { return this.name || "HANblue"; }
+    });
+</script>
+
+<script type="text/html" data-template-name="ion-hanblue">
+    <div class="form-row"><label for="node-input-device"><i class="fa fa-server"></i> Device</label><input type="text" id="node-input-device"></div>
+    <div class="form-row"><label for="node-input-interval"><i class="fa fa-clock-o"></i> Check every (s)</label><input type="number" id="node-input-interval" min="10" placeholder="60"></div>
+    <hr>
+    <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name" placeholder="HANblue"></div>
+</script>
+
+<script type="text/html" data-help-name="ion-hanblue">
+    <p>Sends the electricity meter's readings from a HANblue on the local network: the whole installation's power, the energy counters, each phase and each tariff.</p>
+
+    <h3>Inputs</h3>
+    <dl class="message-properties">
+        <dt>any message</dt>
+        <dd>Reads the meter's latest reading now and sends it on, in the same message.</dd>
+    </dl>
+
+    <h3>Outputs</h3>
+    <dl class="message-properties">
+        <dt>topic <span class="property-type">string</span></dt>
+        <dd><code>telemetry</code>.</dd>
+        <dt>deviceId <span class="property-type">string</span></dt>
+        <dd>The HANblue's ID in the iON cloud, usually its MAC address (null until the node has read it).</dd>
+        <dt>payload <span class="property-type">object</span></dt>
+        <dd>A meter reading: <code>time</code> (the meter's clock), <code>supplyOn</code>, <code>activePower</code> (W, negative while exporting), <code>reactivePower</code>, <code>apparentPower</code>, <code>current</code>, <code>powerFactor</code>, <code>frequency</code>, <code>neutralCurrent</code>, the energy counters <code>energyImported</code> and <code>energyExported</code> (Wh), <code>reactiveEnergyImported</code> and <code>reactiveEnergyExported</code> (varh), <code>phases</code> (each with <code>phase</code>, <code>voltage</code>, <code>current</code>, <code>activePower</code> and <code>powerFactor</code>), <code>activeTariff</code> and <code>tariffs</code> (each with <code>tariff</code>, <code>energyImported</code> and <code>energyExported</code>). A value the meter doesn't report is null.</dd>
+    </dl>
+
+    <h3>Details</h3>
+    <p>The HANblue reads the meter every 60 seconds unless it was set otherwise. The node checks for a new reading as often as the setting says, at least every 10 seconds, and sends each reading once.</p>
+    <p>While the HANblue doesn't answer, or hasn't read the meter yet, the node keeps trying and logs a warning. An error that waiting won't fix turns the status red and reaches the Catch nodes once; the node tries again every minute. A failed read asked for by a message reaches the Catch nodes too.</p>
+</script>

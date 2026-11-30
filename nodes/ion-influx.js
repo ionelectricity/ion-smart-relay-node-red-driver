@@ -42,6 +42,70 @@ module.exports = function(RED) {
         return points;
     }
 
+    /**
+     * Fields from a list of [name, value] pairs, leaving out the values the meter doesn't report
+     * (null): InfluxDB keeps a field's type, so a missing value is no field rather than a zero.
+     */
+    function reported(pairs) {
+        const fields = {};
+        for (const [name, value] of pairs) {
+            if (typeof value === "number" && Number.isFinite(value)) fields[name] = value;
+            else if (typeof value === "boolean") fields[name] = flag(value);
+        }
+        return fields;
+    }
+
+    /**
+     * The points of a HANblue reading, named as the Telegraf input (ion-telegraf) names them, so one
+     * dashboard serves both: the whole installation, each phase and each tariff, tagged with device_id.
+     */
+    function hanbluePoints(reading, device, timestamp) {
+        const tags = { device_id: device };
+        const points = [{
+            measurement: "ion_hanblue",
+            tags,
+            fields: reported([
+                ["supply_on", reading.supplyOn],
+                ["active_power", reading.activePower],
+                ["reactive_power", reading.reactivePower],
+                ["apparent_power", reading.apparentPower],
+                ["current", reading.current],
+                ["power_factor", reading.powerFactor],
+                ["frequency", reading.frequency],
+                ["neutral_current", reading.neutralCurrent],
+                ["energy_imported", reading.energyImported],
+                ["energy_exported", reading.energyExported],
+                ["reactive_energy_imported", reading.reactiveEnergyImported],
+                ["reactive_energy_exported", reading.reactiveEnergyExported],
+                ["active_tariff", reading.activeTariff]
+            ]),
+            timestamp
+        }];
+        for (const phase of reading.phases || []) {
+            points.push({
+                measurement: "ion_hanblue_phase",
+                tags: { ...tags, phase: String(phase.phase) },
+                fields: reported([
+                    ["voltage", phase.voltage],
+                    ["current", phase.current],
+                    ["active_power", phase.activePower],
+                    ["power_factor", phase.powerFactor]
+                ]),
+                timestamp
+            });
+        }
+        for (const tariff of reading.tariffs || []) {
+            points.push({
+                measurement: "ion_hanblue_tariff",
+                tags: { ...tags, tariff: String(tariff.tariff) },
+                fields: reported([["energy_imported", tariff.energyImported], ["energy_exported", tariff.energyExported]]),
+                timestamp
+            });
+        }
+        // InfluxDB refuses a point without fields.
+        return points.filter((point) => Object.keys(point.fields).length > 0);
+    }
+
     /** The points of the relay's harmonics: one per channel and harmonic. Harmonic 0 is the DC component. */
     function harmonicsPoints(harmonics, device, timestamp) {
         const points = [];
@@ -107,6 +171,7 @@ module.exports = function(RED) {
             let points = [];
             if (payload && typeof payload === "object") {
                 if (msg.topic === "telemetry" && Array.isArray(payload.channels)) points = readingPoints(payload, device, timestamp);
+                else if (msg.topic === "telemetry" && Array.isArray(payload.phases)) points = hanbluePoints(payload, device, timestamp);
                 else if (msg.topic === "fft" && Array.isArray(payload.channels)) points = harmonicsPoints(payload, device, timestamp);
                 else if (msg.topic === "power_quality_event") points = [powerQualityPoint(payload, device)];
                 else if (msg.topic === "relay_changed" || msg.topic === "device_event") points = [systemPoint(payload, device, msg.topic === "relay_changed")];

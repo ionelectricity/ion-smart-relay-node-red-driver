@@ -105,10 +105,14 @@ const RELAY_ROUTES = new Set([
     'PATCH /api/relays/modes',
 ]);
 
+/** The HANblue routes a driver may use (SPEC §2): the meter reading and the cloud status, for its ID. */
+const HANBLUE_ROUTES = new Set(['GET /api/meter/snapshot', 'GET /api/cloud/status']);
+
 /** The routes the simulated device was asked for that a driver may not use. */
 async function forbiddenRequests(port) {
-    const { requests } = await deviceState(port);
-    return Object.keys(requests).filter((route) => !route.startsWith('GET /__sim') && !route.startsWith('POST /__sim') && !RELAY_ROUTES.has(route));
+    const { device, requests } = await deviceState(port);
+    const allowed = device === 'hanblue' ? HANBLUE_ROUTES : RELAY_ROUTES;
+    return Object.keys(requests).filter((route) => !route.startsWith('GET /__sim') && !route.startsWith('POST /__sim') && !allowed.has(route));
 }
 
 /** How many requests the simulated device got for one route, such as "PATCH /api/relays". */

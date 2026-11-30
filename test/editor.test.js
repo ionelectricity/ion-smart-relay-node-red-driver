@@ -41,7 +41,7 @@ test('every node type has an editor definition, a form and a help text', () => {
             registered.set(type, definition);
         }
     }
-    assert.deepEqual([...registered.keys()].sort(), ['ion-influx', 'ion-smart-relay', 'ion-smart-relay-config']);
+    assert.deepEqual([...registered.keys()].sort(), ['ion-hanblue', 'ion-hanblue-config', 'ion-influx', 'ion-smart-relay', 'ion-smart-relay-config']);
 
     for (const [type, definition] of registered) {
         if (definition.category === 'config') {
@@ -63,6 +63,11 @@ test('every node type has an editor definition, a form and a help text', () => {
     assert.equal(relay.defaults.device.type, 'ion-smart-relay-config');
     // The definitions come from another context, so compare their JSON.
     assert.deepEqual(JSON.parse(JSON.stringify(registered.get('ion-smart-relay-config').credentials)), { passcode: { type: 'password' } });
+    const hanblue = registered.get('ion-hanblue');
+    assert.equal(hanblue.inputs, 1);
+    assert.equal(hanblue.outputs, 1);
+    assert.equal(hanblue.defaults.device.type, 'ion-hanblue-config');
+    assert.equal(hanblue.defaults.interval.validate(9), false);
 });
 
 test('the help texts list every command and every mode a command takes', () => {

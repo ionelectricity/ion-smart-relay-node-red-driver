@@ -1,0 +1,96 @@
+[
+    {
+        "id": "4d2e8b1a7c3f9001",
+        "type": "comment",
+        "name": "HANblue: the electricity meter's readings",
+        "info": "Open the HANblue node, edit its device settings and give the address of your HANblue. Deploy: a reading comes every minute, as the HANblue reads the meter, and \"Read now\" asks for the latest one at once.\n\nTo store the readings in InfluxDB, wire \"Format for InfluxDB\" into an influx batch node from node-red-contrib-influxdb instead of the debug node.",
+        "x": 230,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "4d2e8b1a7c3f9002",
+        "type": "ion-hanblue-config",
+        "name": "My meter",
+        "host": "192.168.1.60",
+        "port": ""
+    },
+    {
+        "id": "4d2e8b1a7c3f9003",
+        "type": "inject",
+        "name": "Read now",
+        "props": [],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "x": 130,
+        "y": 120,
+        "wires": [["4d2e8b1a7c3f9004"]]
+    },
+    {
+        "id": "4d2e8b1a7c3f9004",
+        "type": "ion-hanblue",
+        "name": "",
+        "device": "4d2e8b1a7c3f9002",
+        "interval": 60,
+        "x": 300,
+        "y": 120,
+        "wires": [["4d2e8b1a7c3f9005", "4d2e8b1a7c3f9007"]]
+    },
+    {
+        "id": "4d2e8b1a7c3f9005",
+        "type": "function",
+        "name": "Import or export",
+        "func": "// activePower is the whole installation's power in W, negative while it exports.\nconst watts = msg.payload.activePower;\nif (watts === null) return null;\nmsg.payload = {\n    direction: watts < 0 ? \"export\" : \"import\",\n    watts: Math.abs(watts),\n    tariff: msg.payload.activeTariff,\n    phases: msg.payload.phases.map((p) => ({ phase: p.phase, voltage: p.voltage, current: p.current }))\n};\nreturn msg;",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 510,
+        "y": 100,
+        "wires": [["4d2e8b1a7c3f9006"]]
+    },
+    {
+        "id": "4d2e8b1a7c3f9006",
+        "type": "debug",
+        "name": "Power",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": true,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "payload.direction",
+        "statusType": "msg",
+        "x": 700,
+        "y": 100,
+        "wires": []
+    },
+    {
+        "id": "4d2e8b1a7c3f9007",
+        "type": "ion-influx",
+        "name": "Format for InfluxDB",
+        "x": 520,
+        "y": 160,
+        "wires": [["4d2e8b1a7c3f9008"]]
+    },
+    {
+        "id": "4d2e8b1a7c3f9008",
+        "type": "debug",
+        "name": "InfluxDB points",
+        "active": false,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 730,
+        "y": 160,
+        "wires": []
+    }
+]

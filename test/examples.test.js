@@ -24,6 +24,29 @@ function exampleFlow(file, ports) {
 /** The node of `flow` with this name. */
 const named = (flow, type, name) => flow.find((node) => node.type === type && node.name === name).id;
 
+test('examples/hanblue.json sends the meter readings', { skip }, async () => {
+    const sim = await startSimulator('hanblue', ['--phases', '3', '--refresh', '0.5']);
+    try {
+        const flow = exampleFlow('hanblue.json', { 'ion-hanblue-config': sim.port });
+        const received = await loadFlow(flow, {});
+        try {
+            const power = named(flow, 'helper', 'Power');
+            const first = await waitFor(() => received(power)[0], 'the power');
+            assert.match(first.payload.direction, /^(import|export)$/);
+            assert.equal(first.payload.phases.length, 3);
+            helper.getNode(named(flow, 'inject', 'Read now')).receive({});
+            await waitFor(() => received(power).length >= 2, 'the reading asked for');
+            const points = await waitFor(() => received(named(flow, 'helper', 'InfluxDB points'))[0], 'points');
+            assert.equal(points.payload[0].measurement, 'ion_hanblue');
+        } finally {
+            await unloadFlow();
+        }
+        assert.deepEqual(await forbiddenRequests(sim.port), []);
+    } finally {
+        await sim.stop();
+    }
+});
+
 test('examples/relay-groups.json reads the relay and switches group 1', { skip }, async () => {
     const sim = await startSimulator('relay', ['--refresh', '0.5', '--apply-delay', '0.2', '--groups', '1,2,2,3']);
     try {
