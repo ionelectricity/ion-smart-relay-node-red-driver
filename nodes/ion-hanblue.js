@@ -26,6 +26,7 @@ module.exports = function(RED) {
         try {
             node.hanblue = new HANblue(node.host, options);
         } catch (err) {
+            node.settingsError = err.message;
             node.error(`Can't use these device settings: ${err.message}`);
             return;
         }
@@ -53,7 +54,17 @@ module.exports = function(RED) {
         node.interval = Math.max(MIN_INTERVAL_S, parseInt(config.interval, 10) || DEFAULT_INTERVAL_S);
         node.deviceId = null; // the HANblue's ID, once the node has read it
 
-        if (!node.device || !node.device.hanblue) return node.status({ fill: "red", shape: "ring", text: "no usable device settings" });
+        if (!node.device || !node.device.hanblue) {
+            // Without a HANblue, every read asked for fails, through the Catch nodes.
+            const why = (node.device ? node.device.settingsError || "they can't be used" : "the node has none").replace(/\.$/, "");
+            node.status({ fill: "red", shape: "ring", text: "no usable device settings" });
+            node.on("input", (msg, send, done) => {
+                const err = new Error(`No usable device settings: ${why}.`);
+                if (done) done(err);
+                else node.error(err.message, msg);
+            });
+            return;
+        }
 
         const hanblue = node.device.hanblue;
         let monitor = null;
@@ -61,12 +72,17 @@ module.exports = function(RED) {
         let closing = false;
         let askingId = null;
         let reportedError = null; // the last error reported, so that it isn't reported again every minute
+        let readInterval = null; // seconds between the HANblue's meter reads, once the node knows
+        let lastReadingAt = Date.now(); // to show when the readings stop coming
 
         // The HANblue's ID (in the iON cloud, usually its MAC address) names the device in the messages.
         const learnId = () => {
             if (node.deviceId === null && !askingId) {
                 askingId = hanblue.info()
-                    .then((info) => { if (info.deviceId) node.deviceId = info.deviceId; })
+                    .then((info) => {
+                        if (info.deviceId) node.deviceId = info.deviceId;
+                        if (info.readInterval) readInterval = info.readInterval;
+                    })
                     .catch(() => {})
                     .finally(() => { askingId = null; });
             }
@@ -82,10 +98,12 @@ module.exports = function(RED) {
             restartTimer = null;
             learnId().then(() => {
                 if (closing) return;
+                lastReadingAt = Date.now();
                 monitor = hanblue.monitor({ intervalSeconds: node.interval });
                 monitor.on("reading", (reading) => {
                     learnId();
                     reportedError = null;
+                    lastReadingAt = Date.now();
                     node.send(telemetry(reading));
                     node.status(statusOf(reading));
                 });
@@ -103,11 +121,28 @@ module.exports = function(RED) {
             }).catch((err) => node.error(`Can't read the HANblue: ${err.message}`));
         };
 
-        // Any message reads the meter's latest reading now, and sends it on with that reading.
+        // While the package rides out an outage, the readings stop: after three of the HANblue's read
+        // intervals (or of the node's, if longer) without one, the status says so.
+        const watchdog = setInterval(() => {
+            const quiet = Date.now() - lastReadingAt;
+            const expected = Math.max(node.interval, readInterval || DEFAULT_INTERVAL_S) * 1000;
+            if (monitor !== null && !closing && quiet > 3 * expected) {
+                node.status({ fill: "yellow", shape: "ring", text: `no reading for ${Math.round(quiet / 1000)} s` });
+            }
+        }, node.interval * 1000);
+
+        // Any message reads the meter's latest reading now, and is sent on with it: the latest
+        // reading, even when the node sent it already. Reads asked for run one at a time; when the
+        // flow stops, the node waits for the one under way and sends nothing more.
+        let reads = Promise.resolve();
         node.on("input", function(msg, send, done) {
             send = send || function() { node.send.apply(node, arguments); };
-            learnId().then(() => hanblue.read()).then((reading) => {
+            const run = reads.then(() => (closing ? null : learnId().then(() => hanblue.read())));
+            reads = run.catch(() => {});
+            run.then((reading) => {
+                if (reading === null) return; // the flow stopped first
                 if (!closing) {
+                    lastReadingAt = Date.now();
                     send(telemetry(reading, msg));
                     node.status(statusOf(reading));
                 }
@@ -123,9 +158,10 @@ module.exports = function(RED) {
 
         node.on("close", function(removed, done) {
             closing = true;
+            clearInterval(watchdog);
             if (restartTimer) clearTimeout(restartTimer);
             // stop() resolves once polling has ended; nothing is sent after it.
-            (monitor ? monitor.stop() : Promise.resolve()).then(() => done());
+            Promise.all([monitor ? monitor.stop() : null, reads]).then(() => done());
         });
     }
     RED.nodes.registerType("ion-hanblue", HANblueNode);

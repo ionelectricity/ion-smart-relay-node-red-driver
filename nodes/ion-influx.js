@@ -56,8 +56,18 @@ module.exports = function(RED) {
     }
 
     /**
-     * The points of a HANblue reading, named as the Telegraf input (ion-telegraf) names them, so one
-     * dashboard serves both: the whole installation, each phase and each tariff, tagged with device_id.
+     * When the meter took a HANblue reading, by its own clock, or null. The HANblue's points carry it,
+     * so a reading sent twice (once by the node, once asked for by a message) makes its points once.
+     */
+    function meterTime(reading) {
+        if (!reading.time) return null;
+        const time = new Date(reading.time);
+        return Number.isNaN(time.getTime()) ? null : time;
+    }
+
+    /**
+     * The points of a HANblue reading, with the names the Telegraf input (ion-telegraf) gives them:
+     * the whole installation, each phase and each tariff, tagged with device_id.
      */
     function hanbluePoints(reading, device, timestamp) {
         const tags = { device_id: device };
@@ -171,7 +181,7 @@ module.exports = function(RED) {
             let points = [];
             if (payload && typeof payload === "object") {
                 if (msg.topic === "telemetry" && Array.isArray(payload.channels)) points = readingPoints(payload, device, timestamp);
-                else if (msg.topic === "telemetry" && Array.isArray(payload.phases)) points = hanbluePoints(payload, device, timestamp);
+                else if (msg.topic === "telemetry" && Array.isArray(payload.phases)) points = hanbluePoints(payload, device, meterTime(payload) || timestamp);
                 else if (msg.topic === "fft" && Array.isArray(payload.channels)) points = harmonicsPoints(payload, device, timestamp);
                 else if (msg.topic === "power_quality_event") points = [powerQualityPoint(payload, device)];
                 else if (msg.topic === "relay_changed" || msg.topic === "device_event") points = [systemPoint(payload, device, msg.topic === "relay_changed")];

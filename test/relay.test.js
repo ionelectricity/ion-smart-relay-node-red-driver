@@ -162,7 +162,7 @@ test('switches groups and sets their modes; a refused command sends nothing and 
             [{ topic: 'setMode', payload: { groups: [1], mode: 'timetable' } }, /^TypeError: setMode needs msg.payload.mode/],
             [{ topic: 'setState', payload: { line: 0, state: true } }, /^TypeError: Unknown command "setState"/],
             [{ topic: 'switch', payload: { states: {} } }, /^TypeError: switch needs msg.payload.states/],
-            [{ topic: 'switch', payload: { states: { channel_1: true } } }, /^TypeError: msg.payload.states takes group numbers/],
+            [{ topic: 'switch', payload: { states: { all: true } } }, /^TypeError: msg.payload.states takes group numbers/],
             [{ topic: 'turnOff', payload: 'all' }, /^TypeError: msg.payload must be an object/],
             [{ topic: 'turnOff', payload: { groups: [1], timeout: -1 } }, /^TypeError: msg.payload.timeout/],
         ];
@@ -206,13 +206,21 @@ test('a locked group takes no command until it is released', { skip }, async () 
         assert.match(error.message, /a release command \(msg\.topic "release", msg\.payload \{"groups": 2\}\)/);
         error = await command(received, relay, { topic: 'setMode', payload: { groups: 2, mode: 'schedule' } });
         assert.match(error.message, /^RelayLockedError: /);
+        // setMode never releases a lock, not even with manual_override: only release does.
+        for (const payload of [{ mode: 'manual_override' }, { groups: [1, 2], mode: 'manual_override' }]) {
+            error = await command(received, relay, { topic: 'setMode', payload });
+            assert.match(error.message, /^RelayLockedError: Group 2 is locked because a protection tripped \(fault_overvoltage\)\. setMode doesn't release a locked group/);
+            assert.match(error.message, /send a release command \(msg\.topic "release", msg\.payload \{"groups": 2\}\)\.$/);
+        }
         assert.equal(await requestCount(port, 'PATCH /api/relays'), 0);
         assert.equal(await requestCount(port, 'PATCH /api/relays/modes'), 0);
+        assert.deepEqual((await deviceState(port)).modes, { group_1: 'schedule', group_2: 'fault_overvoltage' });
 
-        // release without groups releases the locked groups only. Sent together with a switch
-        // command, it runs first: the node carries out commands one at a time, in order.
+        // release takes only the locked groups among those it names: group 1 keeps its schedule.
+        // Sent together with a switch command, it runs first: the node carries out commands one
+        // at a time, in order.
         const [released, switched] = await Promise.all([
-            command(received, relay, { topic: 'release' }),
+            command(received, relay, { topic: 'release', payload: { groups: [1, 2] } }),
             command(received, relay, { topic: 'turnOn', payload: { groups: [2] } }),
         ]);
         assert.equal(released, null);
@@ -220,17 +228,19 @@ test('a locked group takes no command until it is released', { skip }, async () 
         assert.deepEqual((await deviceState(port)).modes, { group_1: 'schedule', group_2: 'manual_override' });
         assert.deepEqual((await deviceState(port)).on.slice(2), [true, true]);
 
-        // A group switched by hand on the panel, released by number.
+        // A group switched by hand on the panel; release without groups releases it.
         mark = received('telemetry').length;
         await control(port, { local_control: { 1: false } });
         await after(received, 'telemetry', mark, (m) => m.payload.groups[0].mode === 'local_control', 'local control');
-        error = await command(received, relay, { topic: 'release', payload: { groups: [1] } });
+        error = await command(received, relay, { topic: 'turnOn', payload: { groups: 1 } });
+        assert.match(error.message, /^RelayLockedError: Group 1 is locked because it was switched by hand on the panel \(local_control\)/);
+        error = await command(received, relay, { topic: 'release' });
         assert.equal(error, null);
         assert.equal((await deviceState(port)).modes.group_1, 'manual_override');
 
         // Nothing locked: release does nothing, and completes.
         assert.equal(await command(received, relay, { topic: 'release' }), null);
-        assert.equal(received('caught').length, 2);
+        assert.equal(received('caught').length, 5);
     });
 });
 
@@ -312,4 +322,124 @@ test('reports a wrong passcode once, to the Catch nodes', { skip }, async () => 
         assert.equal(received('caught').length, 1);
         assert.equal(received('telemetry').length, 0);
     });
+});
+
+test('an empty or mistyped selection never widens to every group', { skip }, async () => {
+    await withRelay([], {}, { passcode: '' }, async ({ port, received, relay }) => {
+        await waitFor(() => received('telemetry').length > 0, 'a reading');
+        assert.equal(await command(received, relay, { topic: 'setMode', payload: { mode: 'manual_override' } }), null);
+        assert.equal(await command(received, relay, { topic: 'turnOn' }), null, 'no payload: every group');
+        assert.deepEqual((await deviceState(port)).on, [true, true, true, true]);
+        const sent = async () => await requestCount(port, 'PATCH /api/relays') + await requestCount(port, 'PATCH /api/relays/modes');
+        const before = await sent();
+
+        // No group named: nothing to do, whatever form the empty selection takes.
+        for (const groups of ['', null, [], [].join(',')]) {
+            assert.equal(await command(received, relay, { topic: 'turnOff', payload: { groups } }), null, `groups ${JSON.stringify(groups)}`);
+        }
+        // A key the command doesn't take, an old payload, and topics that aren't commands.
+        const refused = [
+            [{ topic: 'turnOff', payload: { group: 2 } }, /^TypeError: turnOff takes groups, timeout in msg.payload, not "group"\.$/],
+            [{ topic: 'turnOff', payload: { line: 0, state: false } }, /^TypeError: turnOff takes groups, timeout in msg.payload, not "line", "state"\.$/],
+            [{ topic: 'setMode', payload: { groups: [1], mode: 'managed', state: true } }, /^TypeError: setMode takes groups, mode, timeout/],
+            [{ topic: 'constructor', payload: { groups: [2] } }, /^TypeError: Unknown command "constructor"/],
+            [{ topic: '__proto__' }, /^TypeError: Unknown command "__proto__"/],
+            [{ topic: 'hasOwnProperty' }, /^TypeError: Unknown command "hasOwnProperty"/],
+        ];
+        for (const [msg, expected] of refused) {
+            const error = await command(received, relay, msg);
+            assert.ok(error, `${JSON.stringify(msg)} fails`);
+            assert.match(error.message, expected);
+        }
+        await sleep(300);
+        assert.equal(await sent(), before, 'nothing was sent');
+        assert.deepEqual((await deviceState(port)).on, [true, true, true, true]);
+        assert.deepEqual(Object.values((await deviceState(port)).modes), ['manual_override', 'manual_override', 'manual_override', 'manual_override']);
+        assert.equal(received('caught').length, refused.length);
+    });
+});
+
+test('a command the relay doesn\'t carry out times out, with advice in flow terms', { skip }, async () => {
+    await withRelay([], {}, { passcode: '' }, async ({ port, received, relay }) => {
+        await waitFor(() => received('telemetry').length > 0, 'a reading');
+        assert.equal(await command(received, relay, { topic: 'setMode', payload: { groups: 2, mode: 'manual_override' } }), null);
+        await control(port, { stuck: [2] });
+        assert.equal((await deviceState(port)).on[1], true, 'group 2 starts on');
+        const error = await command(received, relay, { topic: 'turnOff', payload: { groups: 2, timeout: 2 } });
+        assert.match(error.message, /^CommandTimeoutError: Group 2 didn't switch off within 2 s/);
+        assert.match(error.message, /the node's next reading shows the groups' states/);
+        assert.doesNotMatch(error.message, /read\(\)/);
+        assert.equal(received('caught').length, 1);
+    });
+});
+
+test('stopping the flow waits for the command under way, and drops the queued ones', { skip }, async () => {
+    const sim = await startSimulator('relay', FAST);
+    try {
+        const received = await loadFlow(relayFlow(sim.port), { device: { passcode: '' } });
+        let loaded = true;
+        try {
+            const relay = helper.getNode('relay');
+            // The helper stops recording the log before it stops the flows, so catch the node's warnings here.
+            const warnings = [];
+            const warn = relay.warn;
+            relay.warn = function(message) {
+                warnings.push(message);
+                return warn.call(this, message);
+            };
+            await waitFor(() => received('telemetry').length > 0, 'a reading');
+            assert.equal(await command(received, relay, { topic: 'setMode', payload: { groups: 1, mode: 'manual_override' } }), null);
+            await control(sim.port, { apply_delay: 1.5 });
+            relay.receive({ topic: 'turnOff', payload: { groups: 1 } }); // under way when the flow stops
+            relay.receive({ topic: 'turnOn', payload: { groups: 1 } }); // still waiting: dropped
+            await sleep(300);
+            const started = Date.now();
+            loaded = false;
+            await unloadFlow();
+            assert.ok(Date.now() - started > 1000, 'the flow waited for the command under way');
+            const state = await deviceState(sim.port);
+            assert.equal(state.on[0], false, 'the command under way was carried out');
+            assert.equal(state.requests['PATCH /api/relays'], 1, 'the queued command was never sent');
+            await sleep(1500);
+            const later = await deviceState(sim.port);
+            const asked = (s) => Object.entries(s.requests).filter(([route]) => route.includes('/api/')).reduce((sum, [, n]) => sum + n, 0);
+            assert.equal(asked(later), asked(state), 'nothing reached the relay after the flow stopped');
+            assert.deepEqual(warnings, ["The flow stopped before 1 command could be sent, so it wasn't."]);
+        } finally {
+            if (loaded) await unloadFlow();
+        }
+    } finally {
+        await sim.stop();
+    }
+});
+
+test('the status shows when the readings stop', { skip }, async () => {
+    const sim = await startSimulator('relay', FAST);
+    try {
+        const received = await loadFlow(relayFlow(sim.port), { device: { passcode: '' } });
+        try {
+            await waitFor(() => received('statuses').find((m) => m.status.fill === 'green'), 'a green status');
+            await sim.stop();
+            const status = await waitFor(() => received('statuses').find((m) => /^no reading for \d+ s$/.test(m.status.text)), 'the outage', 30000);
+            assert.equal(status.status.fill, 'yellow');
+            assert.equal(received('caught').length, 0, 'an outage is waited out, not reported as an error');
+        } finally {
+            await unloadFlow();
+        }
+    } finally {
+        await sim.stop();
+    }
+});
+
+test('a node whose device settings can\'t be used fails each command', { skip }, async () => {
+    const flow = relayFlow(1).map((item) => (item.id === 'device' ? { ...item, host: '127.0.0.1/x' } : item));
+    const received = await loadFlow(flow, { device: { passcode: '' } });
+    try {
+        const error = await command(received, helper.getNode('relay'), { topic: 'turnOn' });
+        assert.equal(error.message, 'Error: No usable device settings: "127.0.0.1/x": give only the device\'s address, without a path.');
+        await sleep(200);
+        assert.equal(received('caught').length, 1);
+    } finally {
+        await unloadFlow();
+    }
 });

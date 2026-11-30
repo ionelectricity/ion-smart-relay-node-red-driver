@@ -113,3 +113,29 @@ test('a device that is not a HANblue is reported once, and so is a failed read',
         assert.equal(received('readings').length, 0);
     });
 });
+
+test('a reading asked for again makes the same points, stamped with the meter\'s time', { skip }, async () => {
+    // The simulated HANblue reads the meter once a minute, so both messages carry one reading.
+    await withHANblue('hanblue', ['--phases', '3', '--refresh', '60'], async ({ received, node }) => {
+        const first = await waitFor(() => received('readings')[0], 'a reading');
+        node.receive({ tag: 'again' });
+        const again = await waitFor(() => received('readings').find((m) => m.tag === 'again'), 'the reading asked for');
+        assert.equal(new Date(again.payload.time).getTime(), new Date(first.payload.time).getTime());
+        const batches = await waitFor(() => (received('points').length >= 2 ? received('points') : null), 'two batches of points');
+        const stamps = batches.map((m) => m.payload.map((p) => new Date(p.timestamp).getTime()));
+        assert.deepEqual(new Set(stamps.flat()), new Set([new Date(first.payload.time).getTime()]), 'every point has the meter\'s time');
+        assert.equal(stamps[0].length, stamps[1].length);
+    });
+});
+
+test('a HANblue node whose device settings can\'t be used fails each read', { skip }, async () => {
+    const flow = hanblueFlow(1).map((item) => (item.id === 'device' ? { ...item, host: 'https://127.0.0.1' } : item));
+    const received = await loadFlow(flow);
+    try {
+        helper.getNode('hanblue').receive({ tag: 'mine' });
+        const caught = await waitFor(() => received('caught').find((m) => m.tag === 'mine'), 'the failed read');
+        assert.equal(caught.error.message, 'Error: No usable device settings: The HANblue serves plain HTTP only: give its address without https://.');
+    } finally {
+        await unloadFlow();
+    }
+});
