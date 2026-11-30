@@ -1,12 +1,14 @@
 # iON nodes for Node-RED
 
-Node-RED nodes for iON devices on your local network. They read an iON Smart Relay, send its readings and events, switch its relay groups and set their modes, and turn what they send into InfluxDB points. They reach the device through the [@ionelectricity/lan](https://github.com/ionelectricity/ion-lan) package, so they work over plain HTTP or HTTPS, with the relay's passcode and with client certificates, and they need no cloud account.
+Node-RED nodes for iON devices on your local network. They read an iON Smart Relay, send its readings and events, switch its relay groups and set their modes; they send the electricity meter's readings from a HANblue; and they turn what they send into InfluxDB points. They reach the devices through the [@ionelectricity/lan](https://github.com/ionelectricity/ion-lan) package, so they work over plain HTTP or HTTPS, with the relay's passcode and with client certificates, and they need no cloud account.
 
 | Node | Palette | What it does |
 |---|---|---|
-| Device settings (`ion-smart-relay-config`) | configuration | How to reach one relay. Every node that uses the same settings shares one connection, and the relay gets one request at a time, as it needs. |
+| Relay settings (`ion-smart-relay-config`) | configuration | How to reach one relay. Every node that uses the same settings shares one connection, and the relay gets one request at a time, as it needs. |
 | Smart relay (`ion-smart-relay`) | iON | Sends the relay's readings, harmonics and events, and takes commands for its relay groups. |
-| Format for InfluxDB (`ion-influx`) | iON | Turns the messages of the relay node into InfluxDB points, the input of the *influx batch* node from node-red-contrib-influxdb. |
+| HANblue settings (`ion-hanblue-config`) | configuration | How to reach one HANblue, the reader on the electricity meter's customer port. |
+| HANblue (`ion-hanblue`) | iON | Sends the meter's readings. |
+| Format for InfluxDB (`ion-influx`) | iON | Turns the messages of the other nodes into InfluxDB points, the input of the *influx batch* node from node-red-contrib-influxdb. |
 
 ## Install
 
@@ -29,7 +31,7 @@ Then restart Node-RED. The nodes appear in the palette's *iON* category. (Once b
 
 The relay needs the firmware with relay groups: the nodes switch and set modes through its group routes, and don't speak the older per-channel commands.
 
-## Device settings
+## Relay settings
 
 | Setting | Use |
 |---|---|
@@ -135,9 +137,36 @@ Each event the relay logs from the moment the node starts, with `msg.deviceId`. 
 
 The node's status shows each group, such as `G1 on · G2 off · G3 fault`: green, yellow while a group is locked or the reading is stale. While the relay doesn't answer, the node keeps trying and logs a warning. An error that waiting won't fix, such as a wrong passcode, turns the status red and reaches the Catch nodes once, with `msg.topic` `"error"`; the node tries again every minute.
 
+## HANblue node
+
+The HANblue reads the electricity meter through its customer port, every 60 seconds unless it was set otherwise. Its settings are the address (and a port, if it isn't 80; the HANblue serves plain HTTP and asks for no passcode) and how often the node checks for a new reading: every 60 seconds by default, every 10 at most.
+
+**Output** sends each new meter reading once, as `msg.topic` `"telemetry"`, with `msg.deviceId`, the HANblue's ID in the iON cloud (usually its MAC address), and the reading in `msg.payload`:
+
+```json
+{
+  "time": "2026-11-30T10:15:00.000Z", "supplyOn": true,
+  "activePower": 2875.4, "reactivePower": 1140.2, "apparentPower": 3093.1, "current": 13.4,
+  "powerFactor": 0.93, "frequency": null, "neutralCurrent": null,
+  "energyImported": 4339000.0, "energyExported": 15000.0,
+  "reactiveEnergyImported": 310000.0, "reactiveEnergyExported": 95000.0,
+  "phases": [{ "phase": 1, "voltage": 231.4, "current": 4.6, "activePower": 990.1, "powerFactor": 0.93 }],
+  "activeTariff": 2,
+  "tariffs": [{ "tariff": 1, "energyImported": 2481000.0, "energyExported": 12000.0 }]
+}
+```
+
+A value the meter doesn't report is `null`. `activePower` is the whole installation's, negative while it exports; `time` is the meter's own clock; `supplyOn` is false while the meter's own breaker cuts the supply. `phases` has one entry per phase the meter reports, `tariffs` one per tariff. Units as for the relay, with reactive power in var and reactive energy in varh.
+
+**Input:** any message reads the meter's latest reading now and is sent on with it, `msg.topic` `"telemetry"` and the reading in `msg.payload`; a failed read reaches the Catch nodes.
+
+The status shows the power, such as `2875 W` or `exporting 1200 W`, and `supply off` in yellow. While the HANblue doesn't answer, or hasn't read the meter yet, the node keeps trying and logs a warning; an error that waiting won't fix turns the status red, reaches the Catch nodes once and is tried again every minute.
+
 ## Format for InfluxDB
 
-Wire the relay node's outputs into this node, and this node into an *influx batch* node. Every point is tagged with `device`, the relay's serial number. Readings are timestamped when they arrive, events with their own time.
+Wire the outputs of the relay and HANblue nodes into this node, and this node into an *influx batch* node. Readings are timestamped when they arrive, events with their own time. Other messages, such as `groups_changed`, make no points.
+
+The relay's points are tagged with `device`, the relay's serial number:
 
 | Measurement | Made from | Other tags | Fields |
 |---|---|---|---|
@@ -147,11 +176,22 @@ Wire the relay node's outputs into this node, and this node into an *influx batc
 | `pqi_events` | each power-quality event | `channel`, `type` (`INTERRUPT`, `DIP`, `SWELL` or `RVC`) | `duration` in ms, `value` and `dvss` in V |
 | `system_events` | each relay change, power-up and clock change | `type` (`RELAYCHANGED`, `POWERUP`, `SYNCHRONIZED` or `TIMECHANGED`) | `state` (always 0), `oldvalue`, `newvalue` |
 
-For a relay change, `oldvalue` and `newvalue` list the four relays before and after, channel 1 first, such as `ON,ON,OFF,OFF`. For a clock event, they hold the relay's clock before and after, in ISO 8601 UTC. Other messages, such as `groups_changed`, make no points.
+For a relay change, `oldvalue` and `newvalue` list the four relays before and after, channel 1 first, such as `ON,ON,OFF,OFF`. For a clock event, they hold the relay's clock before and after, in ISO 8601 UTC.
 
-## Example flow
+The HANblue's points are named as the Telegraf input for iON devices (ion-telegraf) names them, so one dashboard serves both, and are tagged with `device_id`, the HANblue's ID. A value the meter doesn't report makes no field.
 
-In Node-RED's editor, *Import > Examples > @ionelectricity/node-red-contrib-ion > relay-groups* adds [examples/relay-groups.json](examples/relay-groups.json): buttons that put group 1 in manual override, switch it on and off, put it back on its schedule, release locked groups and put every group under demand management; a function node that picks group 1 out of each reading; the InfluxDB formatter; and Catch and Complete nodes that show how each command ended. Give the device settings your relay's address before you deploy it.
+| Measurement | Made from | Other tags | Fields |
+|---|---|---|---|
+| `ion_hanblue` | each reading: the whole installation | | `supply_on` (1 or 0), `active_power` (W), `reactive_power` (var), `apparent_power` (VA), `current` (A), `power_factor`, `frequency` (Hz), `neutral_current` (A), `energy_imported` and `energy_exported` (Wh), `reactive_energy_imported` and `reactive_energy_exported` (varh), `active_tariff` |
+| `ion_hanblue_phase` | each phase of a reading | `phase` (1 to 3) | `voltage` (V), `current` (A), `active_power` (W), `power_factor` |
+| `ion_hanblue_tariff` | each tariff of a reading | `tariff` (from 1) | `energy_imported`, `energy_exported` (Wh) |
+
+## Example flows
+
+In Node-RED's editor, *Import > Examples > @ionelectricity/node-red-contrib-ion* has two flows. Give the settings your device's address before you deploy one.
+
+- **relay-groups** ([examples/relay-groups.json](examples/relay-groups.json)): buttons that put group 1 in manual override, switch it on and off, put it back on its schedule, release locked groups and put every group under demand management; a function node that picks group 1 out of each reading; the InfluxDB formatter; and Catch and Complete nodes that show how each command ended.
+- **hanblue** ([examples/hanblue.json](examples/hanblue.json)): the meter's readings, a button that reads the meter now, a function node that says whether the installation imports or exports, and the InfluxDB formatter.
 
 A command from a function node looks the same:
 
@@ -168,12 +208,13 @@ The relay node carries out one command at a time, in order, so the second waits 
 Version 3 follows the relay's firmware from per-channel switching to relay groups, and drops the product's code name. There were no users, so flows from version 2 aren't migrated: add the nodes again.
 
 - **Names.** The package is `@ionelectricity/node-red-contrib-ion`; the node types are `ion-smart-relay-config`, `ion-smart-relay` and `ion-influx`, in the palette category *iON*.
+- **HANblue.** New nodes `ion-hanblue-config` and `ion-hanblue` send the electricity meter's readings, and the formatter makes `ion_hanblue`, `ion_hanblue_phase` and `ion_hanblue_tariff` points of them.
 - **Commands per group.** `turnOn`, `turnOff`, `switch`, `setMode` (`schedule`, `manual_override`, `managed`) and `release` replace `setState` and `setMode` per line (`payload.line`, modes 0 and 1). The three-phase rule is gone: a three-phase load is a group of three channels.
 - **Readings** carry `groups`, and each channel its `group`; channels no longer have a `mode`. Output 2 sends `groups_changed` when the channels are regrouped.
 - **Errors.** A command's error says what to send instead and reaches the Catch nodes once. An error that stops the readings reaches them too, once, instead of only being logged.
 - **Status** shows each group's state.
 - **InfluxDB.** `channel` tags are `1` to `4` (were `channel_1` to `channel_4`); `meter_readings` gain a `group` tag and lose `manualMode`; `relay_groups` is new.
-- Help texts in the editor, and an example flow.
+- Help texts in the editor, and two example flows.
 
 ## Testing
 

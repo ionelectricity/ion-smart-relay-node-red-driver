@@ -13,7 +13,7 @@
 
 <script type="text/html" data-template-name="ion-influx">
     <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name" placeholder="Format for InfluxDB"></div>
-    <div class="form-tips">Connect the outputs of the iON nodes to this node, and wire it into an <b>influx batch</b> node.</div>
+    <div class="form-tips">Connect the outputs of the smart relay and HANblue nodes to this node, and wire it into an <b>influx batch</b> node.</div>
 </script>
 
 <script type="text/html" data-help-name="ion-influx">
@@ -26,14 +26,21 @@
     <h3>Outputs</h3>
     <dl class="message-properties">
         <dt>payload <span class="property-type">array</span></dt>
-        <dd>The points, each with <code>measurement</code>, <code>tags</code>, <code>fields</code> and <code>timestamp</code>. Every point is tagged with <code>device</code>, the serial number.</dd>
+        <dd>The points, each with <code>measurement</code>, <code>tags</code>, <code>fields</code> and <code>timestamp</code>. The relay's points are tagged with <code>device</code>, its serial number; the HANblue's with <code>device_id</code>, its ID.</dd>
     </dl>
     <h3>Details</h3>
+    <p>From the relay node:</p>
     <ul>
         <li><code>meter_readings</code>: one point per channel of a reading, tagged with <code>channel</code> and its <code>group</code>.</li>
         <li><code>relay_groups</code>: one point per group of a reading, tagged with <code>group</code>: its state, mode, lock and channels.</li>
         <li><code>harmonics</code>: one point per channel and harmonic, tagged with <code>channel</code> and <code>harmonic</code>.</li>
         <li><code>pqi_events</code> and <code>system_events</code>: one point per event.</li>
+    </ul>
+    <p>From the HANblue node, named as the Telegraf input for iON devices names them:</p>
+    <ul>
+        <li><code>ion_hanblue</code>: the whole installation.</li>
+        <li><code>ion_hanblue_phase</code>: one point per phase, tagged with <code>phase</code>.</li>
+        <li><code>ion_hanblue_tariff</code>: one point per tariff, tagged with <code>tariff</code>.</li>
     </ul>
     <p>The README lists every field.</p>
 </script>
